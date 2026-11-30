@@ -142,4 +142,55 @@ public final class AdaptiveLearningTest {
         assertTrue(content.contains("\"from\":\"thsi\""));
         assertTrue(content.contains("\"to\":\"this\""));
     }
+
+    @Test
+    public void verticalThumbOffsetAdaptsPastEightDpForTopRowDrift() {
+        PersonalAutocorrectStore store = PersonalAutocorrectStore.inMemory();
+        // Simulate real +16dp vertical drift on top-row 'o' (keyHeight=47dp)
+        for (int i = 0; i < 20; i++) {
+            store.recordThumbSample('o', -5.5f, 16.0f, 35f, 47f, false);
+        }
+        float[] off = store.thumbOffset('o');
+        assertNotNull(off);
+        assertTrue("Expected dy to adapt past 8dp clamp toward 13dp, got " + off[1], off[1] > 10.5f && off[1] <= 13.01f);
+    }
+
+    @Test
+    public void ambiguousRealWordsAndShortTokensAreNotPromotedOrBlacklisted() {
+        PersonalAutocorrectStore store = PersonalAutocorrectStore.inMemory();
+        // Picking We'll / it's / thanksgiving from strip must not create unconditional rewrites
+        for (int i = 0; i < 3; i++) {
+            store.recordAccepted("well", "We'll");
+            store.recordAccepted("its", "it's");
+            store.recordAccepted("thanks", "thanksgiving");
+        }
+        assertNull(store.lookupLearned("well"));
+        assertNull(store.lookupLearned("its"));
+        assertNull(store.lookupLearned("thanks"));
+
+        // 1-letter "i" is never blacklisted in keepWords
+        store.recordRejected("i", true);
+        assertFalse(store.isKept("i"));
+
+        // Vowel-less fat-thumb typo "tbks" requires 3 undo backspaces, not 2, before keepWords
+        store.recordRejected("tbks", false);
+        store.recordRejected("tbks", false);
+        assertFalse(store.isKept("tbks"));
+    }
+
+    @Test
+    public void supplementalDevAndEverydayWordsAreNotAutocorrectedAway() throws Exception {
+        WordDictionary dict = WordDictionary.load(new java.io.ByteArrayInputStream(
+                "literate\ndec\nsub\ning\nmagic\nbanker\nthe\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        AutocorrectEngine engine = new AutocorrectEngine(
+                KeyboardLanguage.EN, dict, PersonalAutocorrectStore.inMemory(), true,
+                SystemUserDictionary.Snapshot.EMPTY, true);
+        assertNull(engine.correctOnSpace("iterate"));
+        assertNull(engine.correctOnSpace("dev"));
+        assertNull(engine.correctOnSpace("usb"));
+        assertNull(engine.correctOnSpace("subbing"));
+        assertNull(engine.correctOnSpace("herdr"));
+        assertNull(engine.correctOnSpace("Anker"));
+        assertNull(engine.correctOnSpace("Matic"));
+    }
 }

@@ -63,14 +63,25 @@ public final class WordDictionary {
         }
     }
 
+    private static final List<String> SUPPLEMENTAL_WORDS = List.of(
+            "iterate", "iterates", "iterated", "iterating", "iteration",
+            "dev", "devs", "usb", "apk", "apks", "adb", "repo", "repos",
+            "subbing", "retype", "retypes", "retyped", "retyping",
+            "refactor", "refactors", "refactored", "refactoring",
+            "onboarding", "autocorrect", "hitbox", "hitboxes",
+            "webhook", "webhooks", "async", "await", "llm", "llms",
+            "herdr", "anker", "matic"
+    );
+
     public static WordDictionary load(InputStream in) throws IOException {
-        List<String> list = new ArrayList<>(30050);
+        List<String> list = new ArrayList<>(30100);
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
                 if (!line.isEmpty()) list.add(line);
             }
         }
+        list.addAll(SUPPLEMENTAL_WORDS);
         return new WordDictionary(list);
     }
 

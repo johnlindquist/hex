@@ -192,12 +192,12 @@ public final class PersonalAutocorrectStore {
         if (Math.abs(dxDp) > keyWidthDp * 1.15f || Math.abs(dyDp) > keyHeightDp * 1.05f) return;
 
         float sampleMaxX = keyWidthDp * 0.65f;
-        float sampleMaxY = keyHeightDp * 0.55f;
+        float sampleMaxY = keyHeightDp * 0.70f;
         float sx = Math.max(-sampleMaxX, Math.min(sampleMaxX, dxDp));
         float sy = Math.max(-sampleMaxY, Math.min(sampleMaxY, dyDp));
 
-        float maxX = Math.min(10.0f, keyWidthDp * 0.34f);
-        float maxY = Math.min(8.0f, keyHeightDp * 0.28f);
+        float maxX = Math.min(12.0f, keyWidthDp * 0.38f);
+        float maxY = Math.min(13.0f, keyHeightDp * 0.32f);
 
         ThumbOffset prev = thumbOffsets.get(k);
         float alpha = fromCorrection ? 0.24f : 0.10f;
@@ -304,6 +304,21 @@ public final class PersonalAutocorrectStore {
         recordAccepted(erased, replacement);
     }
 
+    /** Common valid words that must never be promoted into unconditional auto-replacements. */
+    private static final Set<String> AMBIGUOUS_REAL_WORDS = Set.of(
+            "ill", "id", "were", "wed", "well", "its", "lets", "hell", "shell",
+            "he", "she", "we", "in", "is", "it", "on", "or", "as", "at", "to",
+            "of", "so", "do", "go", "no", "up", "by", "my", "me", "us", "an", "am"
+    );
+
+    private static boolean hasVowel(String w) {
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y') return true;
+        }
+        return false;
+    }
+
     /**
      * Records a user-accepted replacement (deliberate suggestion pick).
      * Requires MIN_LEARN_COUNT (2) consistent observations; ignores prefix completions and
@@ -317,6 +332,8 @@ public final class PersonalAutocorrectStore {
         if (key.length() < 2 || val.isEmpty() || key.equals(valLower)) return;
         // Ignore prefix completions (e.g. typing "repla" -> picking "replace" is a completion, not a typo).
         if (valLower.startsWith(key)) return;
+        // Never turn ambiguous real English words ("well", "were", "its", "ill") into unconditional rewrites.
+        if (AMBIGUOUS_REAL_WORDS.contains(key)) return;
         // If user previously fixed the reverse direction (valLower -> key), drop both to avoid oscillation.
         if (key.equalsIgnoreCase(learned.get(valLower))) {
             learned.remove(valLower);
@@ -363,15 +380,21 @@ public final class PersonalAutocorrectStore {
         save();
     }
 
-    /** User rejected an autocorrection (1 explicit Slot 0 verbatim tap or 2 Backspace undos -> keep). */
+    /** User rejected an autocorrection (1 explicit Slot 0 verbatim tap or 2+ Backspace undos -> keep). */
     public synchronized void recordRejected(String typed, boolean explicitVerbatim) {
         if (typed == null) return;
         String key = typed.trim().toLowerCase(Locale.ROOT);
         if (key.isEmpty()) return;
         learned.remove(key);
         pending.remove(key);
-        int count = rejectCounts.getOrDefault(key, 0) + (explicitVerbatim ? 2 : 1);
-        if (count >= 2) {
+        // Never blacklist 1-letter tokens like "i" from autocorrecting to "I".
+        if (key.length() < 2) {
+            save();
+            return;
+        }
+        int threshold = (!explicitVerbatim && !hasVowel(key)) ? 3 : 2;
+        int count = rejectCounts.getOrDefault(key, 0) + (explicitVerbatim ? threshold : 1);
+        if (count >= threshold) {
             keepWords.remove(key);
             keepWords.add(key);
             while (keepWords.size() > MAX_ENTRIES) keepWords.remove(keepWords.iterator().next());
@@ -459,6 +482,38 @@ public final class PersonalAutocorrectStore {
                 }
             }
         }
+        if (sanitizeLoadedData()) save();
+    }
+
+    /** Prunes stale prefix completions, ambiguous real-word overrides, and 1-char keep entries on load. */
+    private boolean sanitizeLoadedData() {
+        boolean changed = false;
+        Iterator<Map.Entry<String, String>> it = learned.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, String> e = it.next();
+            String k = e.getKey(), v = e.getValue().toLowerCase(Locale.ROOT);
+            if (k.length() < 2 || v.startsWith(k) || AMBIGUOUS_REAL_WORDS.contains(k)) {
+                it.remove();
+                changed = true;
+            }
+        }
+        Iterator<Map.Entry<String, PendingFix>> pit = pending.entrySet().iterator();
+        while (pit.hasNext()) {
+            Map.Entry<String, PendingFix> e = pit.next();
+            String k = e.getKey(), v = e.getValue().replacement().toLowerCase(Locale.ROOT);
+            if (k.length() < 2 || v.startsWith(k) || AMBIGUOUS_REAL_WORDS.contains(k)) {
+                pit.remove();
+                changed = true;
+            }
+        }
+        Iterator<String> kit = keepWords.iterator();
+        while (kit.hasNext()) {
+            if (kit.next().length() < 2) {
+                kit.remove();
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     private void save() {
