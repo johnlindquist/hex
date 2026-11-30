@@ -56,6 +56,7 @@ public final class KeyPlaneView extends View {
     private KeyboardSettings.SpacebarFixMode spaceFixMode = KeyboardSettings.SpacebarFixMode.FLICK_SCRUBBER;
     private boolean quickAccentsEnabled;
     private PersonalAutocorrectStore personalStore;
+    private float[] nextLetterWeights;
 
     KeyPlaneView(Context c, Input host, Runnable openEmoji) {
         super(c); this.host = host; this.openEmoji = openEmoji;
@@ -84,14 +85,17 @@ public final class KeyPlaneView extends View {
     void setPersonalStore(PersonalAutocorrectStore store) {
         personalStore = store;
     }
+    void setNextLetterWeights(float[] weights) {
+        nextLetterWeights = weights;
+    }
     KeyboardLayout currentLayout() {
         return layout;
     }
     private boolean stillOnKey(Key k, float x, float y) {
         if (k == null) return false;
         if (k.hitTest(x, y)) return true;
-        return k.kind() == KeyKind.CHAR && layer == Layer.LETTERS && personalStore != null
-                && layout != null && layout.hitTestAdaptive(x, y, personalStore) == k;
+        return k.kind() == KeyKind.CHAR && layer == Layer.LETTERS && (personalStore != null || nextLetterWeights != null)
+                && layout != null && layout.hitTestAdaptive(x, y, personalStore, nextLetterWeights) == k;
     }
     void field(FieldKind kind, String label) {
         field(kind, label, Layer.LETTERS, true);
@@ -321,7 +325,8 @@ public final class KeyPlaneView extends View {
             int i=e.getActionIndex();
             float tx=e.getX(i)/density(), ty=e.getY(i)/density();
             Key rawHit=layout.hitTest(tx, ty);
-            Key hit=(layer==Layer.LETTERS && personalStore!=null) ? layout.hitTestAdaptive(tx, ty, personalStore) : rawHit;
+            Key hit=(layer==Layer.LETTERS && (personalStore!=null || nextLetterWeights!=null))
+                    ? layout.hitTestAdaptive(tx, ty, personalStore, nextLetterWeights) : rawHit;
             if(a==MotionEvent.ACTION_DOWN) reset();
             else {
                 if(dragging) return true;
@@ -400,7 +405,8 @@ public final class KeyPlaneView extends View {
             if(delta!=0) { cursor+=delta*7.5f; if(selecting) host.onSelectionExtend(delta); else host.onCursorMove(delta); }
         } else if(a==MotionEvent.ACTION_MOVE && !stillOnKey(down,x,y)) {
             if(down.kind()==KeyKind.CHAR) {
-                Key under=(layer==Layer.LETTERS && personalStore!=null) ? layout.hitTestAdaptive(x,y,personalStore) : layout.hitTest(x,y);
+                Key under=(layer==Layer.LETTERS && (personalStore!=null || nextLetterWeights!=null))
+                        ? layout.hitTestAdaptive(x,y,personalStore,nextLetterWeights) : layout.hitTest(x,y);
                 if(under!=null && under.kind()==KeyKind.CHAR) {
                     down=under; origin=x; removeCallbacks(accent); postDelayed(accent,400);
                 } else {

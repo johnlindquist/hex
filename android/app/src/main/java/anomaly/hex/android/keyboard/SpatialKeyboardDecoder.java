@@ -20,8 +20,13 @@ public final class SpatialKeyboardDecoder {
   public record DecodeContext(
       String prevWordLower,
       Map<String, String> screenWords,
-      PersonalAutocorrectStore personalStore) {
-    public static final DecodeContext EMPTY = new DecodeContext(null, Map.of(), null);
+      PersonalAutocorrectStore personalStore,
+      List<RetypeTracker.TapSample> tapSamples,
+      KeyboardLayout layout) {
+    public DecodeContext(String prevWordLower, Map<String, String> screenWords, PersonalAutocorrectStore personalStore) {
+      this(prevWordLower, screenWords, personalStore, List.of(), null);
+    }
+    public static final DecodeContext EMPTY = new DecodeContext(null, Map.of(), null, List.of(), null);
   }
 
   private SpatialKeyboardDecoder() {}
@@ -46,12 +51,18 @@ public final class SpatialKeyboardDecoder {
     int maxSlips = n <= 5 ? 2 : (n <= 9 ? 3 : 4);
     Map<String, WordDictionary.Candidate> best = new HashMap<>();
 
+    List<RetypeTracker.TapSample> taps = dc.tapSamples() == null ? List.of() : dc.tapSamples();
+    KeyboardLayout layout = dc.layout();
+    boolean hasCoords = layout != null && taps.size() == n;
+
     // 1. Static English dictionary: same-length multi-key adjacent slips & transpositions
     if (hasDict) {
       List<String> sameLen = dict.wordsOfLength(n);
       for (int idx = 0; idx < sameLen.size(); idx++) {
         String w = sameLen.get(idx);
-        int cost = spatialSameLengthCost(lower, w, maxSlips, store);
+        int cost = hasCoords
+            ? spatialSameLengthCost(lower, w, maxSlips, store, taps, layout)
+            : spatialSameLengthCost(lower, w, maxSlips, store);
         if (cost > 0) {
           putBest(best, w, effectiveRank(dict.rankOf(w), w, screen, store), cost);
         }
@@ -68,11 +79,51 @@ public final class SpatialKeyboardDecoder {
         String cand = lower.substring(0, i) + lower.substring(i + 1);
         int rank = dict.rankOf(cand);
         if (rank >= 0) {
-          putBest(best, cand, effectiveRank(rank, cand, screen, store), dup ? 10 : 13);
+          putBest(best, cand, effectiveRank(rank, cand, screen, store), dup ? 9 : 12);
         }
       }
 
-      // 3. Single skipped key insertion (e.g. "ths" -> "this", "envronment" -> "environment")
+      // 2b. Terminal spacebar-neighbor graze (e.g. "musicn" -> "music", "qualitym" -> "quality")
+      char lastCh = lower.charAt(n - 1);
+      if (n >= 4 && (lastCh == 'c' || lastCh == 'v' || lastCh == 'b' || lastCh == 'n' || lastCh == 'm')) {
+        String trimmed = lower.substring(0, n - 1);
+        int rank = dict.rankOf(trimmed);
+        if (rank >= 0 && rank < 8000) {
+          putBest(best, trimmed, effectiveRank(rank, trimmed, screen, store), 11);
+        }
+      }
+
+      // 2c. Multi-repeat fat-thumb collapse (e.g. "assssts" -> "assets", "oppoo" -> "oppo")
+      String collapsed2 = collapseTripleRepeats(lower, 2);
+      if (!collapsed2.equals(lower)) {
+        int rank = dict.rankOf(collapsed2);
+        if (rank >= 0) {
+          putBest(best, collapsed2, effectiveRank(rank, collapsed2, screen, store), 10);
+        } else if (collapsed2.length() >= 3) {
+          for (String w : dict.wordsOfLength(collapsed2.length())) {
+            int c2 = spatialSameLengthCost(collapsed2, w, 1, store);
+            if (c2 > 0) {
+              putBest(best, w, effectiveRank(dict.rankOf(w), w, screen, store), c2 + 8);
+            }
+          }
+          // Also allow 1 omitted char after repeat collapse (e.g. "assssts" -> "assts" -> "assets")
+          char[] cIns = new char[collapsed2.length() + 1];
+          for (int i = 0; i <= collapsed2.length(); i++) {
+            for (int j = 0; j < i; j++) cIns[j] = collapsed2.charAt(j);
+            for (int j = i; j < collapsed2.length(); j++) cIns[j + 1] = collapsed2.charAt(j);
+            for (char ch = 'a'; ch <= 'z'; ch++) {
+              cIns[i] = ch;
+              String cand = new String(cIns);
+              int r2 = dict.rankOf(cand);
+              if (r2 >= 0) {
+                putBest(best, cand, effectiveRank(r2, cand, screen, store), 14);
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Single skipped key insertion (AOSP LatinIME ratios: first-char omission costly, same-char cheapest)
       char[] ins = new char[n + 1];
       for (int i = 0; i <= n; i++) {
         for (int j = 0; j < i; j++) ins[j] = lower.charAt(j);
@@ -82,7 +133,9 @@ public final class SpatialKeyboardDecoder {
           String cand = new String(ins);
           int rank = dict.rankOf(cand);
           if (rank >= 0) {
-            putBest(best, cand, effectiveRank(rank, cand, screen, store), 15);
+            boolean sameChar = (i > 0 && lower.charAt(i - 1) == ch) || (i < n && lower.charAt(i) == ch);
+            int omitCost = i == 0 ? 16 : (sameChar ? 10 : (n <= 3 ? 15 : 13));
+            putBest(best, cand, effectiveRank(rank, cand, screen, store), omitCost);
           }
         }
       }
@@ -316,16 +369,77 @@ public final class SpatialKeyboardDecoder {
     return -1;
   }
 
+  private static String collapseTripleRepeats(String s, int maxRun) {
+    StringBuilder sb = new StringBuilder(s.length());
+    int run = 0;
+    char prev = 0;
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (c == prev) {
+        run++;
+        if (run <= maxRun) sb.append(c);
+      } else {
+        prev = c;
+        run = 1;
+        sb.append(c);
+      }
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Continuous (x, y) touch-coordinate cost for matching a recorded tap against a candidate letter
+   * using AOSP LatinIME's sweet-spot radius and the user's learned per-key thumb offset.
+   * Returns -1 if the tap is too far from the candidate key.
+   */
+  static int coordinateCharCost(
+      RetypeTracker.TapSample tap, char target, KeyboardLayout layout, PersonalAutocorrectStore store) {
+    if (tap == null || layout == null) return -1;
+    KeyboardLayout.Key targetKey = layout.keyForChar(target);
+    if (targetKey == null) return -1;
+    float kw = Math.max(1f, targetKey.right() - targetKey.left());
+    float kh = Math.max(1f, targetKey.bottom() - targetKey.top());
+    float cx = (targetKey.left() + targetKey.right()) * 0.5f;
+    float cy = (targetKey.top() + targetKey.bottom()) * 0.5f;
+    float[] off = store != null ? store.thumbOffset(target) : null;
+    float acx = cx + (off != null ? off[0] : 0f);
+    float acy = cy + (off != null ? off[1] : 0f);
+    float nx = (tap.tapXdp() - acx) / kw;
+    float ny = (tap.tapYdp() - acy) / kh;
+    float dist = (float) Math.sqrt(nx * nx + ny * ny);
+    if (dist > 1.55f) return -1;
+    final float sweetSpot = 0.22f;
+    int base = dist <= sweetSpot
+        ? 3
+        : (int) Math.round(4.0 + (dist - sweetSpot) * (dist - sweetSpot) * 14.0);
+    if (store != null) {
+      int seen = store.slipCount(tap.key(), target);
+      if (seen >= 1) {
+        base = Math.max(3, base - Math.min(7, 2 + seen));
+      }
+    }
+    return base;
+  }
+
   static int spatialSameLengthCost(String typed, String target, int maxSlips) {
-    return spatialSameLengthCost(typed, target, maxSlips, null);
+    return spatialSameLengthCost(typed, target, maxSlips, null, null, null);
+  }
+
+  static int spatialSameLengthCost(String typed, String target, int maxSlips, PersonalAutocorrectStore store) {
+    return spatialSameLengthCost(typed, target, maxSlips, store, null, null);
   }
 
   /**
    * Returns >0 spatial edit cost if `typed` and `target` (same length) differ only by
    * adjacent-key slips or adjacent transpositions within `maxSlips`; returns -1 otherwise.
+   * When tap coordinates + layout are provided, uses continuous Euclidean distance to each
+   * candidate key's offset-corrected center instead of flat discrete neighbor penalties.
    */
-  static int spatialSameLengthCost(String typed, String target, int maxSlips, PersonalAutocorrectStore store) {
+  static int spatialSameLengthCost(
+      String typed, String target, int maxSlips, PersonalAutocorrectStore store,
+      List<RetypeTracker.TapSample> taps, KeyboardLayout layout) {
     int n = typed.length();
+    boolean useCoords = layout != null && taps != null && taps.size() == n;
     int slips = 0;
     int cost = 0;
     for (int i = 0; i < n; i++) {
@@ -340,19 +454,24 @@ public final class SpatialKeyboardDecoder {
         i++;
         continue;
       }
-      float dSq = WordDictionary.keyDistanceSq(a, b);
-      if (dSq > ADJACENT_RADIUS_SQ) return -1;
-      slips++;
-      if (slips > maxSlips) return -1;
-      int base = (int) Math.round(9.0 + dSq * 5.0);
-      // Personal thumb-slip adaptation: if the user repeatedly slips `a -> b`, lower its cost significantly.
-      if (store != null) {
-        int seen = store.slipCount(a, b);
-        if (seen >= 1) {
-          base = Math.max(4, base - Math.min(7, 2 + seen));
+      int charCost;
+      if (useCoords) {
+        charCost = coordinateCharCost(taps.get(i), b, layout, store);
+        if (charCost < 0) return -1;
+      } else {
+        float dSq = WordDictionary.keyDistanceSq(a, b);
+        if (dSq > ADJACENT_RADIUS_SQ) return -1;
+        charCost = (int) Math.round(9.0 + dSq * 5.0);
+        if (store != null) {
+          int seen = store.slipCount(a, b);
+          if (seen >= 1) {
+            charCost = Math.max(4, charCost - Math.min(7, 2 + seen));
+          }
         }
       }
-      cost += base;
+      slips++;
+      if (slips > maxSlips) return -1;
+      cost += charCost;
     }
     if (slips == 0) return -1;
     return cost + (slips > 1 ? 3 : 0);

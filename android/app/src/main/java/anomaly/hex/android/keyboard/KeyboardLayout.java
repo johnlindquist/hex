@@ -52,8 +52,17 @@ public final class KeyboardLayout {
      * non-character keys (Space, Delete, Shift, Return, etc.) on exact geometric bounds.
      */
     public Key hitTestAdaptive(float x, float y, PersonalAutocorrectStore store) {
+        return hitTestAdaptive(x, y, store, null);
+    }
+
+    /**
+     * Hit-test combining learned per-key thumb offsets with invisible next-letter LM weighting
+     * (borderline taps lean gently toward likely dictionary continuations without moving visuals).
+     */
+    public Key hitTestAdaptive(float x, float y, PersonalAutocorrectStore store, float[] nextLetterWeights) {
         Key geom = hitTest(x, y);
-        if (geom == null || geom.kind() != KeyKind.CHAR || store == null
+        if (geom == null || geom.kind() != KeyKind.CHAR
+                || (store == null && nextLetterWeights == null)
                 || geom.label() == null || geom.label().length() != 1) {
             return geom;
         }
@@ -70,12 +79,14 @@ public final class KeyboardLayout {
             // Only consider the geometric hit key and its immediate neighbors.
             if (Math.abs(x - cx) > kw * 1.15f || Math.abs(y - cy) > kh * 1.15f) continue;
 
-            float[] off = store.thumbOffset(key.label().charAt(0));
+            char c = Character.toLowerCase(key.label().charAt(0));
+            float[] off = store != null ? store.thumbOffset(c) : null;
             float acx = cx + (off != null ? off[0] : 0f);
             float acy = cy + (off != null ? off[1] : 0f);
             float nx = (x - acx) / kw;
             float ny = (y - acy) / kh;
-            float dSq = nx * nx + ny * ny;
+            float bias = (nextLetterWeights != null && c >= 'a' && c <= 'z') ? nextLetterWeights[c - 'a'] : 0f;
+            float dSq = Math.max(0f, nx * nx + ny * ny - bias * 0.20f);
             if (key == geom) geomDistSq = dSq;
             if (dSq < bestDistSq) {
                 bestDistSq = dSq;

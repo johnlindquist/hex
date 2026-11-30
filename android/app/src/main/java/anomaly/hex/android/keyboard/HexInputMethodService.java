@@ -205,6 +205,12 @@ public final class HexInputMethodService extends InputMethodService implements F
     fullView.setAutoCap(!privateField && (appCap || fallbackCap));
     String current = word(context);
     String prevWord = AutocorrectEngine.previousWord(context);
+    if (words && spatialAutocorrect && englishDictionary != null && !current.isEmpty()) {
+      fullView.setNextLetterWeights(englishDictionary.nextLetterWeights(current.toLowerCase(Locale.ROOT)));
+    } else {
+      fullView.setNextLetterWeights(null);
+    }
+    autocorrect.setActiveTapContext(retypeTracker.currentWordTapsSnapshot(), fullView.currentLayout());
     if (emojiShortcodesEnabled) {
       List<String> shortcodeMatches = EmojiShortcode.matches(context, true, 3);
       if (!shortcodeMatches.isEmpty()) {
@@ -260,7 +266,7 @@ public final class HexInputMethodService extends InputMethodService implements F
     commitPendingQuickFixLearning();
     main.removeCallbacks(expireUndo); undo = null; rewriteUndoOriginal = original; rewriteUndoApplied = applied;
     pendingQuickFixPairs = learnedPairs;
-    if (fullView != null) fullView.setUndoVisible(true, "Undo fix");
+    if (fullView != null) fullView.setUndoVisible(true, "Undo fix", true);
     if (barView != null) barView.setUndoVisible(true);
     main.postDelayed(expireUndo, 20000);
   }
@@ -434,8 +440,10 @@ public final class HexInputMethodService extends InputMethodService implements F
     lastSpace = now;
     String rawWord = word(s);
     List<RetypeTracker.TapSample> taps = retypeTracker.currentWordTapsSnapshot();
+    autocorrect.setActiveTapContext(taps, fullView != null ? fullView.currentLayout() : null);
     List<String> extraHints = lookupHints(s, rawWord);
     var fix = words && kbSettings.autocorrect() ? autocorrect.correctOnSpace(s, extraHints) : null;
+    autocorrect.setActiveTapContext(List.of(), null);
     if (telemetryEnabled) {
       telemetry.logSpace(rawWord, fix == null ? null : fix.caseMatched(),
           fix == null ? source : source + "_autocorrect");

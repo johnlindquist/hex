@@ -10,7 +10,7 @@ import static anomaly.hex.android.keyboard.KeyboardPalette.*;
 public final class SuggestionStripView extends FrameLayout {
     private final FullKeyboardView.Host host;
     private final LinearLayout typing, recording, slots, toolbar;
-    private final View emojiTool, quickFixBtn, promptRewriteBtn, rewriteBtn;
+    private final View emojiTool, fixBtn;
     private final FrameLayout center;
     private final LinearLayout undoBar, undo, rewriteOptionsPill, noticeBar, scrubberBar;
     private final TextView clock, noticeText, noticeAction, undoLabel;
@@ -49,7 +49,7 @@ public final class SuggestionStripView extends FrameLayout {
         rewriteOptionsPill=row(c); rewriteOptionsPill.setBackground(pressable(CHIP_FILL)); rewriteOptionsPill.setPadding(dp(c,10),0,dp(c,10),0);
         View spIcon=new View(c){protected void onDraw(android.graphics.Canvas canvas){KeyIcons.drawSparkle(canvas,getWidth()/2f,getHeight()/2f,dp(c,15),anomaly.hex.android.ui.HexTheme.MIC);}};
         rewriteOptionsPill.addView(spIcon,dp(c,18),-1);
-        TextView optsLbl=label(c,"Options",14); optsLbl.setTextSize(13.5f); optsLbl.setTextColor(TEXT);
+        TextView optsLbl=label(c,"Rewrite",14); optsLbl.setTextSize(13.5f); optsLbl.setTextColor(TEXT);
         LinearLayout.LayoutParams ollp=new LinearLayout.LayoutParams(-2,-2); ollp.leftMargin=dp(c,4);
         rewriteOptionsPill.addView(optsLbl,ollp);
         rewriteOptionsPill.setContentDescription("Show rewrite options");
@@ -69,36 +69,31 @@ public final class SuggestionStripView extends FrameLayout {
         scrubberBar=row(c); scrubberBar.setVisibility(GONE);
         center.addView(scrubberBar,new LayoutParams(-1,-1));
         setUndo(false);
-        quickFixBtn=new View(c) {
+        LinearLayout fixPill = row(c);
+        fixPill.setBackground(pressable(CHIP_FILL));
+        fixPill.setPadding(dp(c,8),0,dp(c,9),0);
+        View fixIcon = new View(c) {
             protected void onDraw(android.graphics.Canvas canvas) {
-                KeyIcons.drawQuickFix(canvas,getWidth()/2f,getHeight()/2f,dp(c,18),TEXT_MUTED);
+                KeyIcons.drawSparkle(canvas,getWidth()/2f,getHeight()/2f,dp(c,14),TEXT_MUTED);
             }
         };
-        quickFixBtn.setContentDescription("Fix typos using screen");
-        quickFixBtn.setBackground(pressable(CHIP_FILL));
-        quickFixBtn.setOnClickListener(v->host.onQuickFix());
-        LinearLayout.LayoutParams qfp=new LinearLayout.LayoutParams(dp(c,32),dp(c,34)); qfp.leftMargin=dp(c,4);
-        typing.addView(quickFixBtn,qfp);
-        promptRewriteBtn=new View(c) {
-            protected void onDraw(android.graphics.Canvas canvas) {
-                KeyIcons.drawPromptRewrite(canvas,getWidth()/2f,getHeight()/2f,dp(c,18),TEXT_MUTED);
-            }
-        };
-        promptRewriteBtn.setContentDescription("Rewrite with prompt");
-        promptRewriteBtn.setBackground(pressable(CHIP_FILL));
-        promptRewriteBtn.setOnClickListener(v->host.onRewriteWithPrompt());
-        LinearLayout.LayoutParams prp=new LinearLayout.LayoutParams(dp(c,32),dp(c,34)); prp.leftMargin=dp(c,4);
-        typing.addView(promptRewriteBtn,prp);
-        rewriteBtn=new View(c) {
-            protected void onDraw(android.graphics.Canvas canvas) {
-                KeyIcons.drawSparkle(canvas,getWidth()/2f,getHeight()/2f,dp(c,18),TEXT_MUTED);
-            }
-        };
-        rewriteBtn.setContentDescription("Rewrite message");
-        rewriteBtn.setBackground(pressable(CHIP_FILL));
-        rewriteBtn.setOnClickListener(v->host.onRewriteMessage());
-        LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(c,32),dp(c,34)); rp.leftMargin=dp(c,4);
-        typing.addView(rewriteBtn,rp);
+        fixPill.addView(fixIcon, dp(c,15), -1);
+        TextView fixLbl = label(c,"Fix",14);
+        fixLbl.setTextSize(13.5f);
+        fixLbl.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+        fixLbl.setTextColor(TEXT);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(-2,-2); flp.leftMargin = dp(c,3);
+        fixPill.addView(fixLbl, flp);
+        fixPill.setContentDescription("Fix typos — hold to rewrite");
+        fixPill.setOnClickListener(v -> host.onQuickFix());
+        fixPill.setOnLongClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            host.onRewriteMessage();
+            return true;
+        });
+        fixBtn = fixPill;
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-2, dp(c,34)); fp.leftMargin = dp(c,4);
+        typing.addView(fixBtn, fp);
         mark=new HexMarkView(c); mark.setBackground(pill(CHIP_FILL));
         LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(dp(c,34),dp(c,34)); mp.leftMargin=dp(c,4);
         typing.addView(mark,mp);
@@ -134,14 +129,11 @@ public final class SuggestionStripView extends FrameLayout {
     }
     void setEmojiEnabled(boolean enabled) { emojiTool.setVisibility(enabled?VISIBLE:GONE); }
     void setPrivateField(boolean priv) {
-        int vis = priv ? GONE : VISIBLE;
-        quickFixBtn.setVisibility(vis);
-        promptRewriteBtn.setVisibility(vis);
-        rewriteBtn.setVisibility(vis);
+        fixBtn.setVisibility(priv ? GONE : VISIBLE);
     }
     void setQuickFixBusy(boolean busy) {
-        quickFixBtn.setEnabled(!busy);
-        quickFixBtn.setAlpha(busy ? 0.4f : 1f);
+        fixBtn.setEnabled(!busy);
+        fixBtn.setAlpha(busy ? 0.4f : 1f);
     }
     private void updateContent() {
         boolean available=undoBar.getVisibility()!=VISIBLE

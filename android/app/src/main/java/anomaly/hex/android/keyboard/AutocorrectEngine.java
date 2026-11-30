@@ -64,6 +64,8 @@ public final class AutocorrectEngine {
     private final Map<String, String> fixes = new HashMap<>();
     private final LinkedHashSet<String> suppressed = new LinkedHashSet<>();
     private volatile ScreenContextVocabulary screenVocab = ScreenContextVocabulary.EMPTY;
+    private List<RetypeTracker.TapSample> activeTapSamples = List.of();
+    private KeyboardLayout activeLayout;
     private Correction pending;
     private String pendingPrevWord;
     private String undoContext;
@@ -164,12 +166,19 @@ public final class AutocorrectEngine {
         return english && dictionary != null && dictionary.contains(lower);
     }
 
+    public void setActiveTapContext(List<RetypeTracker.TapSample> taps, KeyboardLayout layout) {
+        this.activeTapSamples = taps == null ? List.of() : taps;
+        this.activeLayout = layout;
+    }
+
     private SpatialKeyboardDecoder.DecodeContext decodeContext(String prevWord) {
         String prevLower = prevWord == null || prevWord.isEmpty() ? null : prevWord.toLowerCase(Locale.ROOT);
         return new SpatialKeyboardDecoder.DecodeContext(
                 prevLower,
                 screenVocab.asMap(),
-                allowLearning ? store : null);
+                allowLearning ? store : null,
+                activeTapSamples,
+                activeLayout);
     }
 
     private String canonicalFor(String lower) {
@@ -279,6 +288,13 @@ public final class AutocorrectEngine {
                     String sbSplit = SpatialKeyboardDecoder.splitSpacebarMiss(dictionary, lower, dc);
                     if (sbSplit != null) {
                         return new Correction(word, sbSplit, CapitalizationRules.matchCase(caseSource, sbSplit));
+                    }
+                    if (lower.length() >= 5) {
+                        List<String> fuzzySplits = SpatialKeyboardDecoder.splitSpacebarMissCandidates(dictionary, lower, dc, null, 1);
+                        if (!fuzzySplits.isEmpty()) {
+                            String fs = fuzzySplits.get(0);
+                            return new Correction(word, fs, CapitalizationRules.matchCase(caseSource, fs));
+                        }
                     }
                     String split = dictionary.splitMissedSpace(lower);
                     if (split != null) {

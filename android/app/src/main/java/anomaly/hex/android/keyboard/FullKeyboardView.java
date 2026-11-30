@@ -180,6 +180,7 @@ public final class FullKeyboardView extends FrameLayout {
     public void setSuggestions(List<String> items, boolean autoReplace) { strip.suggestions(items==null?List.of():items, autoReplace); }
     public void setUndoVisible(boolean visible) { strip.setUndo(visible); }
     public void setUndoVisible(boolean visible, String label) { strip.setUndo(visible, label, false); }
+    public void setUndoVisible(boolean visible, String label, boolean showRewrite) { strip.setUndo(visible, label, showRewrite); }
     public void setRewriteUndoVisible(boolean visible) { strip.setUndo(visible, "Original", visible); }
     public void setQuickFixBusy(boolean busy) { strip.setQuickFixBusy(busy); }
     public void showNotice(String message, boolean openApp) { closeEmoji(); closeRewrite(); strip.showNotice(message, openApp); }
@@ -216,6 +217,9 @@ public final class FullKeyboardView extends FrameLayout {
     }
     public void setPersonalStore(PersonalAutocorrectStore store) {
         plane.setPersonalStore(store);
+    }
+    public void setNextLetterWeights(float[] weights) {
+        plane.setNextLetterWeights(weights);
     }
     public KeyboardLayout currentLayout() {
         return plane.currentLayout();

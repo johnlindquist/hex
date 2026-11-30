@@ -193,4 +193,67 @@ public final class AdaptiveLearningTest {
         assertNull(engine.correctOnSpace("Anker"));
         assertNull(engine.correctOnSpace("Matic"));
     }
+
+    @Test
+    public void continuousCoordinateScoringPrefersCloserBorderTap() {
+        KeyboardLayout layout = new KeyboardLayout(
+                390f, false, KeyboardLayout.Layer.LETTERS, KeyboardLayout.FieldKind.TEXT,
+                false, true, KeyboardLanguage.EN);
+        KeyboardLayout.Key k = layout.keyForChar('k');
+        KeyboardLayout.Key o = layout.keyForChar('o');
+        assertNotNull(k);
+        assertNotNull(o);
+        float kcx = (k.left() + k.right()) * 0.5f, kcy = (k.top() + k.bottom()) * 0.5f;
+        float kw = k.right() - k.left(), kh = k.bottom() - k.top();
+
+        // Tap right on the top border of 'k' near 'o' vs dead-center of 'k'
+        RetypeTracker.TapSample borderTap = new RetypeTracker.TapSample('k', kcx, k.top() + 1f, kcx, kcy, kw, kh);
+        RetypeTracker.TapSample centerTap = new RetypeTracker.TapSample('k', kcx, kcy, kcx, kcy, kw, kh);
+        int borderCost = SpatialKeyboardDecoder.coordinateCharCost(borderTap, 'o', layout, null);
+        int centerCost = SpatialKeyboardDecoder.coordinateCharCost(centerTap, 'o', layout, null);
+        assertTrue("Border tap near 'o' should cost much less than dead-center 'k': border="
+                + borderCost + " center=" + centerCost, borderCost > 0 && borderCost + 5 < centerCost);
+    }
+
+    @Test
+    public void nextLetterWeightsBiasBorderlineTapTowardLikelyContinuation() {
+        WordDictionary dict = new WordDictionary(List.of("the", "they", "them", "then", "there", "these", "this"));
+        float[] weights = dict.nextLetterWeights("th");
+        assertNotNull(weights);
+        assertTrue("Expected 'e' to have strong weight after 'th'", weights['e' - 'a'] > 0.8f);
+        assertEquals(0f, weights['r' - 'a'], 0.001f);
+
+        KeyboardLayout layout = new KeyboardLayout(
+                390f, false, KeyboardLayout.Layer.LETTERS, KeyboardLayout.FieldKind.TEXT,
+                false, true, KeyboardLanguage.EN);
+        KeyboardLayout.Key e = layout.keyForChar('e');
+        KeyboardLayout.Key r = layout.keyForChar('r');
+        assertNotNull(e);
+        assertNotNull(r);
+        // Tap 1dp inside 'r' right next to 'e'
+        float tx = r.hitLeft() + 1.0f;
+        float ty = (r.top() + r.bottom()) * 0.5f;
+        assertEquals("r", layout.hitTest(tx, ty).label());
+        assertEquals("e", layout.hitTestAdaptive(tx, ty, null, weights).label());
+    }
+
+    @Test
+    public void aospGrazeCollapseAndTerminalSpaceNeighborFixesWork() {
+        WordDictionary dict = new WordDictionary(List.of("music", "quality", "assets", "animations", "the", "that"));
+        List<WordDictionary.Candidate> c1 = SpatialKeyboardDecoder.decode(dict, "musicn", 3);
+        assertFalse(c1.isEmpty());
+        assertEquals("music", c1.get(0).word());
+
+        List<WordDictionary.Candidate> c2 = SpatialKeyboardDecoder.decode(dict, "qualitym", 3);
+        assertFalse(c2.isEmpty());
+        assertEquals("quality", c2.get(0).word());
+
+        List<WordDictionary.Candidate> c3 = SpatialKeyboardDecoder.decode(dict, "assssts", 3);
+        assertFalse(c3.isEmpty());
+        assertEquals("assets", c3.get(0).word());
+
+        List<WordDictionary.Candidate> c4 = SpatialKeyboardDecoder.decode(dict, "animatios", 3);
+        assertFalse(c4.isEmpty());
+        assertEquals("animations", c4.get(0).word());
+    }
 }
