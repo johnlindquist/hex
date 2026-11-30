@@ -39,7 +39,8 @@ public final class HexInputMethodService extends InputMethodService implements F
   private boolean privateField, words, emojiEnabled, spatialAutocorrect, telemetryEnabled, allowLearn;
   private TypingTelemetryLog telemetry;
   private final RetypeTracker retypeTracker = new RetypeTracker();
-  private int action;
+  private EditorReturnPolicy.Decision returnDecision =
+      new EditorReturnPolicy.Decision("", EditorInfo.IME_ACTION_NONE, EditorReturnPolicy.Behavior.INSERT_NEWLINE);
   private long lastSpace, generation;
   private String state = "idle";
   private DictationUndo undo;
@@ -135,8 +136,7 @@ public final class HexInputMethodService extends InputMethodService implements F
     if (words && kbSettings.autocorrect() && !spatialAutocorrect) spellChecker.open(this, Locale.forLanguageTag(language.code()));
     else spellChecker.close();
     CustomVocabulary vocab = new CustomVocabulary(this); vocabulary = vocab.isEnabled() ? vocab.terms() : List.of();
-    action = (text && (type & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0 || (info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0)
-        ? EditorInfo.IME_ACTION_NONE : info.imeOptions & EditorInfo.IME_MASK_ACTION;
+    returnDecision = EditorReturnPolicy.resolve(info);
     if (fullView != null) {
       fullView.enableDrums(labs.isEnabled(LabId.PUNCTUATION_DRUMS));
       fullView.setSettings(language, kbSettings.keyPopups(), kbSettings.haptics(), emojiEnabled && !privateField && !EditorDeletePolicy.raw(type));
@@ -155,11 +155,7 @@ public final class HexInputMethodService extends InputMethodService implements F
         && Engine.get(this).isAvailable() ? "ready" : "idle";
   }
   private String actionLabel() {
-    return switch (action) {
-      case EditorInfo.IME_ACTION_DONE -> "Done"; case EditorInfo.IME_ACTION_SEARCH -> "Search";
-      case EditorInfo.IME_ACTION_SEND -> "Send"; case EditorInfo.IME_ACTION_GO -> "Go";
-      case EditorInfo.IME_ACTION_NEXT -> "Next"; default -> "";
-    };
+    return returnDecision == null ? "" : returnDecision.label();
   }
   private void meta() {
     if (barView == null) return;
@@ -535,10 +531,17 @@ public final class HexInputMethodService extends InputMethodService implements F
         learnRetypeIfMatched(committed);
       }
     }
-    editing(); String label = actionLabel();
-    if (EditorDeletePolicy.sendEnter(editor.inputType, label)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
-    else if (label.isEmpty()) replace(0,"\n");
-    else ic().performEditorAction(action);
+    editing();
+    EditorReturnPolicy.Decision d = returnDecision != null ? returnDecision : EditorReturnPolicy.resolve(editor);
+    switch (d.behavior()) {
+      case SEND_ENTER_KEY -> sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+      case INSERT_NEWLINE -> replace(0, "\n");
+      case PERFORM_ACTION -> {
+        if (!ic().performEditorAction(d.editorAction())) {
+          sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+        }
+      }
+    }
   }
   public void onSwitchKeyboard() { if (!switchToNextInputMethod(false)) getSystemService(InputMethodManager.class).showInputMethodPicker(); }
   public void onOpenApp() { startActivity(new Intent(this, HexHomeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
