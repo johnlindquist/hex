@@ -115,4 +115,54 @@ public final class OnDeviceAutoTunerTest {
         assertTrue("Expected bigram co-articulation offsets to backfill from clean taps", store.bigramOffsetCount() > 0);
         assertEquals(res.after(), TypingTuningParams.deserialize(res.after().serialize()));
     }
+
+    @Test
+    public void gemmaCuratorSelectsOnlyUnresolvedOovCandidates() {
+        WordDictionary dict = new WordDictionary(List.of("the", "branding", "benchmark"));
+        PersonalAutocorrectStore store = PersonalAutocorrectStore.inMemory();
+        store.recordRejected("herdr", true);
+        store.promoteLearnedDirect("teh", "the");
+
+        List<GemmaTelemetryCurator.CandidateItem> raw = List.of(
+                new GemmaTelemetryCurator.CandidateItem("the", "teh", "undo", ""),
+                new GemmaTelemetryCurator.CandidateItem("herdr", "herd", "undo", ""),
+                new GemmaTelemetryCurator.CandidateItem("teh", "the", "retype", ""),
+                new GemmaTelemetryCurator.CandidateItem("Bambu", "Bambi", "undo", "my"),
+                new GemmaTelemetryCurator.CandidateItem("bambu", "Bambi", "undo", "my"),
+                new GemmaTelemetryCurator.CandidateItem("brandkng", "branding", "retype", "for"));
+        List<GemmaTelemetryCurator.CandidateItem> selected = GemmaTelemetryCurator.selectCandidates(raw, dict, store);
+        assertEquals(2, selected.size());
+        assertEquals("Bambu", selected.get(0).word());
+        assertEquals("brandkng", selected.get(1).word());
+    }
+
+    @Test
+    public void gemmaCuratorAppliesValidatedKeepAndFixAndRejectsHallucinationsAndTruncations() {
+        WordDictionary dict = new WordDictionary(List.of("the", "branding", "benchmark", "love", "live"));
+        PersonalAutocorrectStore store = PersonalAutocorrectStore.inMemory();
+
+        List<GemmaTelemetryCurator.CandidateItem> items = List.of(
+                new GemmaTelemetryCurator.CandidateItem("Bambu", "Bambi", "undo", "my"),
+                new GemmaTelemetryCurator.CandidateItem("brandkng", "branding", "retype", "our"),
+                new GemmaTelemetryCurator.CandidateItem("benchma", "benchmark", "retype", "run"),
+                new GemmaTelemetryCurator.CandidateItem("xyzzy", "dog", "retype", "a"));
+
+        String fencedReply = "```json\n[\n"
+                + "  {\"word\": \"Bambu\", \"action\": \"keep\"},\n"
+                + "  {\"word\": \"brandkng\", \"action\": \"fix\", \"to\": \"branding\"},\n"
+                + "  {\"word\": \"benchma\", \"action\": \"fix\", \"to\": \"benchmark\"},\n"
+                + "  {\"word\": \"xyzzy\", \"action\": \"fix\", \"to\": \"dog\"},\n"
+                + "  {\"word\": \"hallucinated\", \"action\": \"keep\"}\n"
+                + "]\n```";
+
+        GemmaTelemetryCurator.Outcome out = GemmaTelemetryCurator.parseAndApply(fencedReply, items, dict, store);
+        assertTrue(out.ran());
+        assertEquals(1, out.keptAdded());
+        assertEquals(1, out.fixesAdded());
+        assertTrue(store.isKept("bambu"));
+        assertEquals("branding", store.lookupLearned("brandkng"));
+        assertNull("Prefix truncation must not be promoted", store.lookupLearned("benchma"));
+        assertNull("Unrelated rewrite must be rejected by isSlip", store.lookupLearned("xyzzy"));
+        assertFalse("Hallucinated word not in batch must be rejected", store.isKept("hallucinated"));
+    }
 }

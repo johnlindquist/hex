@@ -99,6 +99,15 @@ public final class TypingTelemetryLog {
         } catch (JSONException ignored) {}
     }
 
+    public void logCurate(int candidates, int keptAdded, int fixesAdded) {
+        try {
+            enqueue(base("curate")
+                    .put("candidates", candidates)
+                    .put("kept", keptAdded)
+                    .put("fixes", fixesAdded));
+        } catch (JSONException ignored) {}
+    }
+
     public void logSpace(String rawWord, String fixedWord, String via) {
         try {
             JSONObject o = base("space")

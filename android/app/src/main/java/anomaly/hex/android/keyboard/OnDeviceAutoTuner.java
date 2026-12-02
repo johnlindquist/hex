@@ -1,5 +1,6 @@
 package anomaly.hex.android.keyboard;
 
+import android.content.Context;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -36,23 +37,40 @@ public final class OnDeviceAutoTuner {
 
     /**
      * Triggers an asynchronous background replay if at least {@link #MIN_INTERVAL_MS} has elapsed
-     * since the last tuning run and no run is currently in flight.
+     * since the last tuning run (or if Gemma idle curation is eligible while charging) and no run is in flight.
      */
     public static void maybeRunAsync(
             File telemetryFile, WordDictionary dict, PersonalAutocorrectStore store, TypingTelemetryLog log) {
+        maybeRunAsync(null, telemetryFile, dict, store, log);
+    }
+
+    public static void maybeRunAsync(
+            Context ctx, File telemetryFile, WordDictionary dict, PersonalAutocorrectStore store, TypingTelemetryLog log) {
         if (telemetryFile == null || dict == null || store == null || !telemetryFile.isFile()) return;
         long now = System.currentTimeMillis();
-        long last = store.tuningParams().lastTunedMs();
-        if (last > 0 && now - last < MIN_INTERVAL_MS) return;
+        long lastTune = store.tuningParams().lastTunedMs();
+        boolean tuneDue = lastTune == 0 || now - lastTune >= MIN_INTERVAL_MS;
+        long lastCurate = store.lastGemmaCuratedMs();
+        boolean curateDue = ctx != null
+                && (lastCurate == 0 || now - lastCurate >= GemmaTelemetryCurator.MIN_INTERVAL_MS)
+                && GemmaTelemetryCurator.isCharging(ctx);
+        if (!tuneDue && !curateDue) return;
         if (!RUNNING.compareAndSet(false, true)) return;
+        Context appCtx = ctx == null ? null : ctx.getApplicationContext();
         Thread t = new Thread(() -> {
             try {
-                Result r = runReplay(telemetryFile, dict, store, now);
-                if (r.ran() && log != null) {
-                    log.logTune(r.eventsRead(), r.scoreBefore(), r.scoreAfter(),
-                            r.after().twoThumbChordMs(), r.after().hitboxLmBias(),
-                            r.after().autoReplaceMaxCost(), r.after().mediumRankMaxCost(),
-                            r.after().splitBeatSingleRank());
+                if (tuneDue) {
+                    Result r = runReplay(telemetryFile, dict, store, now);
+                    if (r.ran() && log != null) {
+                        log.logTune(r.eventsRead(), r.scoreBefore(), r.scoreAfter(),
+                                r.after().twoThumbChordMs(), r.after().hitboxLmBias(),
+                                r.after().autoReplaceMaxCost(), r.after().mediumRankMaxCost(),
+                                r.after().splitBeatSingleRank());
+                    }
+                }
+                if (curateDue) {
+                    List<GemmaTelemetryCurator.CandidateItem> candidates = extractCurationCandidates(telemetryFile);
+                    GemmaTelemetryCurator.curateIfEligible(appCtx, candidates, dict, store, log, now);
                 }
             } catch (Throwable ignored) {
                 // Never disrupt IME lifecycle
@@ -63,6 +81,37 @@ public final class OnDeviceAutoTuner {
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         t.start();
+    }
+
+    /** Extracts recent undo and retype items from telemetry for Gemma 4 semantic curation. */
+    static List<GemmaTelemetryCurator.CandidateItem> extractCurationCandidates(File telemetryFile) {
+        List<JSONObject> events = readTailEvents(telemetryFile, MAX_TAIL_LINES);
+        List<GemmaTelemetryCurator.CandidateItem> out = new ArrayList<>();
+        String prevWord = "";
+        for (JSONObject e : events) {
+            String ev = e.optString("ev", "");
+            if ("session".equals(ev)) {
+                prevWord = "";
+            } else if ("space".equals(ev)) {
+                String fix = e.optString("fix", "");
+                String raw = e.optString("raw", "");
+                if (!fix.isEmpty()) prevWord = fix;
+                else if (!raw.isEmpty()) prevWord = raw;
+            } else if ("backspace".equals(ev)) {
+                String undid = e.optString("undid", "");
+                String restored = e.optString("restored", "");
+                if (!undid.isEmpty() && !restored.isEmpty()) {
+                    out.add(new GemmaTelemetryCurator.CandidateItem(restored, undid, "undo", prevWord));
+                }
+            } else if ("retype".equals(ev)) {
+                String from = e.optString("from", "");
+                String to = e.optString("to", "");
+                if (!from.isEmpty() && !to.isEmpty()) {
+                    out.add(new GemmaTelemetryCurator.CandidateItem(from, to, "retype", prevWord));
+                }
+            }
+        }
+        return out;
     }
 
     /** Synchronous replay entry point (also directly callable from JVM unit tests). */

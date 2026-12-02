@@ -171,7 +171,7 @@ public final class HexInputMethodService extends InputMethodService implements F
     resetEditor();
     if (fullView != null) fullView.resetSession();
     if (allowLearn && personalStore != null && englishDictionary != null && telemetry != null) {
-      OnDeviceAutoTuner.maybeRunAsync(telemetry.file(), englishDictionary, personalStore, telemetryEnabled ? telemetry : null);
+      OnDeviceAutoTuner.maybeRunAsync(this, telemetry.file(), englishDictionary, personalStore, telemetryEnabled ? telemetry : null);
     }
     super.onWindowHidden();
   }

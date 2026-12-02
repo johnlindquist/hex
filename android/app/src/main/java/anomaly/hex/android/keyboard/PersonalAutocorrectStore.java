@@ -31,6 +31,7 @@ public final class PersonalAutocorrectStore {
     private static final String KEY_THUMB_OFFSETS = "thumb_offsets";
     private static final String KEY_BIGRAM_OFFSETS = "bigram_offsets";
     private static final String KEY_TUNING_PARAMS = "tuning_params";
+    private static final String KEY_LAST_GEMMA_CURATE_MS = "last_gemma_curate_ms";
 
     private record PendingFix(String replacement, int count) {}
     public record WordUsage(String canonical, int count) {}
@@ -53,6 +54,7 @@ public final class PersonalAutocorrectStore {
     private final HashMap<Character, ThumbOffset> thumbOffsets = new HashMap<>();
     private final LinkedHashMap<String, BigramOffset> bigramOffsets = new LinkedHashMap<>();
     private volatile TypingTuningParams tuningParams = TypingTuningParams.DEFAULTS;
+    private volatile long lastGemmaCuratedMs = 0L;
 
     public PersonalAutocorrectStore(Context ctx) {
         this(ctx == null ? null : ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE));
@@ -208,6 +210,40 @@ public final class PersonalAutocorrectStore {
         if (params == null) return;
         this.tuningParams = params;
         save();
+    }
+
+    public long lastGemmaCuratedMs() {
+        return lastGemmaCuratedMs;
+    }
+
+    public synchronized void setLastGemmaCuratedMs(long ms) {
+        this.lastGemmaCuratedMs = Math.max(0L, ms);
+        save();
+    }
+
+    /**
+     * Directly promotes a verified typo -> replacement pair (e.g. from the on-device Gemma 4
+     * idle telemetry curator) without requiring a second manual sighting, while still enforcing
+     * prefix-completion, ambiguous-word, and oscillation guards.
+     */
+    public synchronized boolean promoteLearnedDirect(String typed, String replacement) {
+        if (typed == null || replacement == null) return false;
+        String key = typed.trim().toLowerCase(Locale.ROOT);
+        String val = replacement.trim();
+        String valLower = val.toLowerCase(Locale.ROOT);
+        if (key.length() < 2 || val.isEmpty() || key.equals(valLower)) return false;
+        if (valLower.startsWith(key) || AMBIGUOUS_REAL_WORDS.contains(key)) return false;
+        if (key.equalsIgnoreCase(learned.get(valLower))) return false;
+        if (isPairBlocked(key, valLower)) return false;
+        keepWords.remove(key);
+        rejectCounts.remove(key);
+        pending.remove(key);
+        learned.remove(key);
+        learned.put(key, val);
+        while (learned.size() > MAX_ENTRIES) learned.remove(learned.keySet().iterator().next());
+        recordWordSlips(key, valLower);
+        save();
+        return true;
     }
 
     public synchronized void recordThumbSample(
@@ -656,6 +692,7 @@ public final class PersonalAutocorrectStore {
             }
         }
         tuningParams = TypingTuningParams.deserialize(prefs.getString(KEY_TUNING_PARAMS, ""));
+        lastGemmaCuratedMs = Math.max(0L, prefs.getLong(KEY_LAST_GEMMA_CURATE_MS, 0L));
         if (sanitizeLoadedData()) save();
     }
 
@@ -738,6 +775,7 @@ public final class PersonalAutocorrectStore {
                 .putString(KEY_THUMB_OFFSETS, sbTo.toString())
                 .putString(KEY_BIGRAM_OFFSETS, sbBo.toString())
                 .putString(KEY_TUNING_PARAMS, tuningParams.serialize())
+                .putLong(KEY_LAST_GEMMA_CURATE_MS, lastGemmaCuratedMs)
                 .apply();
     }
 }
