@@ -9,7 +9,7 @@ import static anomaly.hex.android.keyboard.KeyboardLayout.KeyKind;
  * edge grazes never false-trigger.
  */
 final class TwoThumbSpaceDetector {
-    static final long CHORD_WINDOW_MS = 65L;
+    static final long CHORD_WINDOW_MS = 35L;
     static final float MIN_SEPARATION_FLOOR_DP = 72f;
     static final float MIN_SEPARATION_RATIO = 0.22f;
 

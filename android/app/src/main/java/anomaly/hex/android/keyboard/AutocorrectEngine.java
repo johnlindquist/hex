@@ -263,6 +263,9 @@ public final class AutocorrectEngine {
                 if (spatialMode) {
                     SpatialKeyboardDecoder.DecodeContext dc = decodeContext(prevWord);
                     List<WordDictionary.Candidate> spatial = SpatialKeyboardDecoder.decode(dictionary, lower, 4, dc);
+                    String exactSbSplit = SpatialKeyboardDecoder.splitSpacebarMiss(dictionary, lower, dc);
+                    String exactMissedSplit = dictionary.splitMissedSpace(lower);
+                    String exactSplit = exactSbSplit != null ? exactSbSplit : exactMissedSplit;
                     if (!spatial.isEmpty()) {
                         // Prefer local Gemma contextual pick if provided via spellSuggestions[0]
                         if (spellSuggestions != null && !spellSuggestions.isEmpty()) {
@@ -277,6 +280,11 @@ public final class AutocorrectEngine {
                         WordDictionary.Candidate top = spatial.get(0);
                         boolean fromDynamic = screenVocab.contains(top.word())
                                 || (allowLearning && store != null && store.isPersonalWord(top.word()));
+                        // Prefer an exact two-word split ("forthe"->"for the", "indid"->"I did", "upba"->"up a",
+                        // "tonset"->"to set") over an obscure (>3000) or high-cost (>=22) single-word guess.
+                        if (exactSplit != null && !fromDynamic && (top.rank() > 3000 || top.cost() >= 22)) {
+                            return new Correction(word, exactSplit, CapitalizationRules.matchCase(caseSource, exactSplit));
+                        }
                         boolean accept = top.cost() <= 24
                                 || (top.cost() <= 46 && (top.rank() < 6000 || fromDynamic))
                                 || (lower.length() >= 7 && top.cost() <= 58 && top.rank() < 18000);
@@ -285,13 +293,14 @@ public final class AutocorrectEngine {
                             return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
                         }
                     }
-                    String sbSplit = SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dictionary, lower, dc);
+                    String sbSplit = exactSbSplit != null
+                            ? exactSbSplit
+                            : SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dictionary, lower, dc);
                     if (sbSplit != null) {
                         return new Correction(word, sbSplit, CapitalizationRules.matchCase(caseSource, sbSplit));
                     }
-                    String split = dictionary.splitMissedSpace(lower);
-                    if (split != null) {
-                        return new Correction(word, split, CapitalizationRules.matchCase(caseSource, split));
+                    if (exactMissedSplit != null) {
+                        return new Correction(word, exactMissedSplit, CapitalizationRules.matchCase(caseSource, exactMissedSplit));
                     }
                     return null;
                 }

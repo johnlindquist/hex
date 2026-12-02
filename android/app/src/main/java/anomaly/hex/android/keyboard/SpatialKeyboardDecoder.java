@@ -231,7 +231,7 @@ public final class SpatialKeyboardDecoder {
    * "tontryb" -> "to try", and "didnyou" -> "did you".
    */
   public static String splitSpacebarMissForAutocorrect(WordDictionary dict, String lower, DecodeContext ctx) {
-    if (dict == null || lower == null || lower.length() < 5 || lower.length() > 20 || dict.contains(lower)) {
+    if (dict == null || lower == null || lower.length() < 4 || lower.length() > 20 || dict.contains(lower)) {
       return null;
     }
     DecodeContext dc = ctx == null ? DecodeContext.EMPTY : ctx;
@@ -239,9 +239,11 @@ public final class SpatialKeyboardDecoder {
     PersonalAutocorrectStore store = dc.personalStore();
     if (screen.containsKey(lower) || (store != null && store.isPersonalWord(lower))) return null;
 
-    // Try exact split first, then after stripping one trailing spacebar-neighbor graze (e.g. "tontryb" -> "tontry")
+    // Try exact split first (supports length >= 4, e.g. "upba" -> "up a", "indid" -> "I did"),
+    // then after stripping one trailing spacebar-neighbor graze (e.g. "tontryb" -> "tontry")
     String exact = splitSpacebarMiss(dict, lower, dc);
     if (exact != null) return exact;
+    if (lower.length() < 5) return null;
     String base = lower;
     char tail = lower.charAt(lower.length() - 1);
     if (lower.length() >= 6 && (tail == 'c' || tail == 'v' || tail == 'b' || tail == 'n' || tail == 'm')) {

@@ -100,6 +100,28 @@ public final class WordDictionary {
         }
     }
 
+    /**
+     * American English spellings that should always exist in the dictionary and rank ahead of
+     * their British counterparts (en_freq.txt is UK-heavy and omits words like "favorite").
+     */
+    private static final String[][] US_OVER_UK = {
+            {"favorite", "favourite"}, {"favorites", "favourites"},
+            {"behavior", "behaviour"}, {"behaviors", "behaviours"},
+            {"color", "colour"}, {"colors", "colours"},
+            {"neighbor", "neighbour"}, {"neighbors", "neighbours"},
+            {"humor", "humour"}, {"flavor", "flavour"}, {"flavors", "flavours"},
+            {"honor", "honour"}, {"honors", "honours"},
+            {"analyze", "analyse"}, {"analyzed", "analysed"}, {"analyzing", "analysing"},
+            {"organize", "organise"}, {"realize", "realise"}, {"customize", "customise"},
+            {"center", "centre"}, {"centers", "centres"},
+            {"theater", "theatre"}, {"theaters", "theatres"},
+            {"canceled", "cancelled"}, {"canceling", "cancelling"},
+            {"traveling", "travelling"}, {"traveled", "travelled"},
+            {"defense", "defence"}, {"catalog", "catalogue"}, {"catalogs", "catalogues"},
+            {"dialog", "dialogue"}, {"dialogs", "dialogues"},
+            {"gray", "grey"}, {"program", "programme"}
+    };
+
     private static final List<String> SUPPLEMENTAL_WORDS = List.of(
             "iterate", "iterates", "iterated", "iterating", "iteration",
             "dev", "devs", "usb", "apk", "apks", "adb", "repo", "repos",
@@ -108,17 +130,41 @@ public final class WordDictionary {
             "onboarding", "autocorrect", "hitbox", "hitboxes",
             "webhook", "webhooks", "async", "await", "llm", "llms",
             "herdr", "anker", "matic",
-            "granola", "subagent", "subagents", "agentic", "bambu",
-            "dominos", "dominoes", "minecraft", "scoot", "cancelled", "canceled"
+            "granola", "subagent", "subagents", "agentic", "bambu", "astra",
+            "dominos", "dominoes", "minecraft", "scoot", "cancelled", "canceled",
+            "corny", "pooped", "amazes"
     );
 
     public static WordDictionary load(InputStream in) throws IOException {
-        List<String> list = new ArrayList<>(30100);
+        List<String> list = new ArrayList<>(30200);
         try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
                 if (!line.isEmpty()) list.add(line);
             }
+        }
+        // Promote US spellings to appear immediately before their UK counterparts
+        Map<String, Integer> idxMap = new HashMap<>(list.size() * 2);
+        for (int i = 0; i < list.size(); i++) {
+            idxMap.putIfAbsent(list.get(i).trim().toLowerCase(Locale.ROOT), i);
+        }
+        Map<Integer, String> insertBefore = new HashMap<>();
+        for (String[] pair : US_OVER_UK) {
+            String us = pair[0], uk = pair[1];
+            Integer ukIdx = idxMap.get(uk);
+            Integer usIdx = idxMap.get(us);
+            if (ukIdx != null && (usIdx == null || usIdx > ukIdx)) {
+                insertBefore.put(ukIdx, us);
+            }
+        }
+        if (!insertBefore.isEmpty()) {
+            List<String> promoted = new ArrayList<>(list.size() + insertBefore.size() + SUPPLEMENTAL_WORDS.size());
+            for (int i = 0; i < list.size(); i++) {
+                String us = insertBefore.get(i);
+                if (us != null) promoted.add(us);
+                promoted.add(list.get(i));
+            }
+            list = promoted;
         }
         list.addAll(SUPPLEMENTAL_WORDS);
         return new WordDictionary(list);
@@ -138,19 +184,33 @@ public final class WordDictionary {
         "go", "no", "us", "am"
     };
 
-    /** Fixes 2-letter non-words one transposition or adjacent key away from a common 2-letter word ("fo"->"of", "tk"->"to"). */
+    /** Fixes 2-letter non-words one transposition or adjacent key away from a common 2-letter word ("fo"->"of", "tk"->"to", "ro"->"to"). */
     public String bestTwoLetterFix(String lower) {
         if (lower == null || lower.length() != 2 || contains(lower)) return null;
         char a = lower.charAt(0), b = lower.charAt(1);
-        // 1. Prefer exact transposition ("ot" -> "to", "fo" -> "of", "si" -> "is")
-        for (String w : COMMON_TWO_LETTER) {
-            if (a == w.charAt(1) && b == w.charAt(0)) return w;
+        int transpIdx = -1;
+        for (int i = 0; i < COMMON_TWO_LETTER.length; i++) {
+            String w = COMMON_TWO_LETTER[i];
+            if (a == w.charAt(1) && b == w.charAt(0)) {
+                transpIdx = i;
+                break;
+            }
         }
-        // 2. Single adjacent-key substitution ("tk" -> "to")
-        for (String w : COMMON_TWO_LETTER) {
+        int adjIdx = -1;
+        for (int i = 0; i < COMMON_TWO_LETTER.length; i++) {
+            String w = COMMON_TWO_LETTER[i];
             char wa = w.charAt(0), wb = w.charAt(1);
-            if ((a == wa && isAdjacentKey(b, wb)) || (b == wb && isAdjacentKey(a, wa))) return w;
+            if ((a == wa && isAdjacentKey(b, wb)) || (b == wb && isAdjacentKey(a, wa))) {
+                adjIdx = i;
+                break;
+            }
         }
+        // Prefer top-5 transpositions ("ot"->"to", "fo"->"of", "ni"->"in", "ti"->"it", "si"->"is"),
+        // but let a top-5 adjacent-key word ("ro"->"to", "od"->"of", "os"->"is") beat rarer transpositions ("or", "do", "so").
+        if (transpIdx >= 0 && (transpIdx < 5 || adjIdx < 0 || adjIdx >= 5)) {
+            return COMMON_TWO_LETTER[transpIdx];
+        }
+        if (adjIdx >= 0) return COMMON_TWO_LETTER[adjIdx];
         return null;
     }
 

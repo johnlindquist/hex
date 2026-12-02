@@ -278,4 +278,36 @@ public final class AdaptiveLearningTest {
         assertNull(SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dict, "granola", null));
         assertNull(SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dict, "subagent", null));
     }
+
+    @Test
+    public void twoLetterRoResolvesToToAndUsSpellingsRankAheadOfUk() throws Exception {
+        String fakeList = "the\nof\nand\nto\na\nin\nis\nit\nfor\nor\nbehaviour\nbehavior\nfavourite\n";
+        WordDictionary dict = WordDictionary.load(
+                new java.io.ByteArrayInputStream(fakeList.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertEquals("to", dict.bestTwoLetterFix("ro"));
+        assertEquals("to", dict.bestTwoLetterFix("ot"));
+        assertEquals("of", dict.bestTwoLetterFix("fo"));
+        assertEquals("is", dict.bestTwoLetterFix("si"));
+        assertTrue(dict.contains("favorite"));
+        assertTrue(dict.rankOf("favorite") < dict.rankOf("favourite"));
+        assertTrue(dict.rankOf("behavior") < dict.rankOf("behaviour"));
+    }
+
+    @Test
+    public void spatialAutocorrectPrefersExactTwoWordSplitsOverObscureSingleWords() {
+        // Build a frequency list where common words are at low rank and obscure words are past rank 3000
+        java.util.List<String> words = new java.util.ArrayList<>();
+        words.addAll(List.of("the", "of", "and", "to", "a", "in", "for", "up", "did", "set"));
+        for (int i = 0; i < 3500; i++) words.add("filler" + i);
+        words.addAll(List.of("goethe", "indie", "pubs", "finest"));
+        WordDictionary dict = new WordDictionary(words);
+        AutocorrectEngine engine = new AutocorrectEngine(
+                KeyboardLanguage.EN, dict, PersonalAutocorrectStore.inMemory(), true,
+                SystemUserDictionary.Snapshot.EMPTY, true);
+
+        assertEquals("for the", engine.correctOnSpace("forthe").caseMatched());
+        assertEquals("I did", engine.correctOnSpace("Indid").caseMatched());
+        assertEquals("up a", engine.correctOnSpace("upba").caseMatched());
+        assertEquals("to set", engine.correctOnSpace("tonset").caseMatched());
+    }
 }
