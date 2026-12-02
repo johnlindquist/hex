@@ -60,12 +60,22 @@ public final class KeyboardLayout {
      * (borderline taps lean gently toward likely dictionary continuations without moving visuals).
      */
     public Key hitTestAdaptive(float x, float y, PersonalAutocorrectStore store, float[] nextLetterWeights) {
+        return hitTestAdaptive(x, y, store, nextLetterWeights, (char) 0);
+    }
+
+    /**
+     * Bayesian 2D Gaussian hit-test combining learned per-key (mean, variance), bigram
+     * co-articulation offsets (prevChar -> key), and auto-tuned next-letter LM weighting.
+     */
+    public Key hitTestAdaptive(
+            float x, float y, PersonalAutocorrectStore store, float[] nextLetterWeights, char prevChar) {
         Key geom = hitTest(x, y);
         if (geom == null || geom.kind() != KeyKind.CHAR
                 || (store == null && nextLetterWeights == null)
                 || geom.label() == null || geom.label().length() != 1) {
             return geom;
         }
+        float lmBiasWeight = store != null ? store.tuningParams().hitboxLmBias() : TypingTuningParams.DEFAULTS.hitboxLmBias();
         Key best = geom;
         float bestDistSq = Float.MAX_VALUE;
         float geomDistSq = Float.MAX_VALUE;
@@ -80,13 +90,21 @@ public final class KeyboardLayout {
             if (Math.abs(x - cx) > kw * 1.15f || Math.abs(y - cy) > kh * 1.15f) continue;
 
             char c = Character.toLowerCase(key.label().charAt(0));
-            float[] off = store != null ? store.thumbOffset(c) : null;
+            float[] off = store != null ? store.thumbOffset(prevChar, c) : null;
             float acx = cx + (off != null ? off[0] : 0f);
             float acy = cy + (off != null ? off[1] : 0f);
-            float nx = (x - acx) / kw;
-            float ny = (y - acy) / kh;
+            // Scale by per-key Gaussian spread (normalized so prior sigma == 0.25*kw gives identical geometry)
+            float scaleX = kw;
+            float scaleY = kh;
+            if (store != null) {
+                float[] sig = store.thumbSigma(c, kw, kh);
+                scaleX = sig[0] * 4.0f;
+                scaleY = sig[1] * 4.5f;
+            }
+            float nx = (x - acx) / scaleX;
+            float ny = (y - acy) / scaleY;
             float bias = (nextLetterWeights != null && c >= 'a' && c <= 'z') ? nextLetterWeights[c - 'a'] : 0f;
-            float dSq = Math.max(0f, nx * nx + ny * ny - bias * 0.20f);
+            float dSq = Math.max(0f, nx * nx + ny * ny - bias * lmBiasWeight);
             if (key == geom) geomDistSq = dSq;
             if (dSq < bestDistSq) {
                 bestDistSq = dSq;

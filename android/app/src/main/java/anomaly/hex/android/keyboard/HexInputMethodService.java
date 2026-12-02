@@ -166,7 +166,15 @@ public final class HexInputMethodService extends InputMethodService implements F
   private void resetEditor() { commitPendingQuickFixLearning(); retypeTracker.reset(); if (autocorrect != null) autocorrect.setScreenWords(ScreenContextVocabulary.EMPTY); rewriteGen++; rewriteSession = null; if (fullView != null) { fullView.setQuickFixBusy(false); fullView.closeRewrite(); fullView.closeTailFix(); } trackpad.end(); if (barView != null) barView.resetGesture(); interruptDictation("editor_closed"); setUndo(null); editor = null; lastSpace = 0; }
   @Override public void onFinishInputView(boolean finishing) { resetEditor(); if (fullView != null) fullView.resetSession(); super.onFinishInputView(finishing); }
   @Override public void onWindowShown() { super.onWindowShown(); KeyboardPresence.setImeVisible(true); }
-  @Override public void onWindowHidden() { KeyboardPresence.setImeVisible(false); resetEditor(); if (fullView != null) fullView.resetSession(); super.onWindowHidden(); }
+  @Override public void onWindowHidden() {
+    KeyboardPresence.setImeVisible(false);
+    resetEditor();
+    if (fullView != null) fullView.resetSession();
+    if (allowLearn && personalStore != null && englishDictionary != null && telemetry != null) {
+      OnDeviceAutoTuner.maybeRunAsync(telemetry.file(), englishDictionary, personalStore, telemetryEnabled ? telemetry : null);
+    }
+    super.onWindowHidden();
+  }
   @Override public void onDestroy() { KeyboardPresence.setImeVisible(false); if (spellChecker != null) spellChecker.close(); spatialReranker.release(); resetEditor(); main.removeCallbacksAndMessages(null); super.onDestroy(); }
   @Override public void onTrimMemory(int level) { super.onTrimMemory(level); if (level >= TRIM_MEMORY_BACKGROUND) { spatialReranker.release(); if (session == null) Engine.get(this).releaseIfIdle(); } }
   private InputConnection ic() { return editor == null ? null : getCurrentInputConnection(); }
@@ -202,9 +210,11 @@ public final class HexInputMethodService extends InputMethodService implements F
     String current = word(context);
     String prevWord = AutocorrectEngine.previousWord(context);
     if (words && spatialAutocorrect && englishDictionary != null && !current.isEmpty()) {
-      fullView.setNextLetterWeights(englishDictionary.nextLetterWeights(current.toLowerCase(Locale.ROOT)));
+      String curLower = current.toLowerCase(Locale.ROOT);
+      char lastCh = curLower.charAt(curLower.length() - 1);
+      fullView.setNextLetterContext(englishDictionary.nextLetterWeights(curLower), lastCh);
     } else {
-      fullView.setNextLetterWeights(null);
+      fullView.setNextLetterContext(null, (char) 0);
     }
     autocorrect.setActiveTapContext(retypeTracker.currentWordTapsSnapshot(), fullView.currentLayout());
     if (emojiShortcodesEnabled) {
@@ -380,10 +390,11 @@ public final class HexInputMethodService extends InputMethodService implements F
     for (int i = 0; i < taps.size(); i++) {
       char intended = clean.charAt(i);
       if (intended < 'a' || intended > 'z') continue;
+      char prevIntended = i > 0 ? clean.charAt(i - 1) : 0;
       RetypeTracker.TapSample tap = taps.get(i);
       if (!fromCorrection) {
         if (tap.key() == intended) {
-          personalStore.recordThumbSample(intended, tap.tapXdp() - tap.keyCenterXdp(),
+          personalStore.recordThumbSample(prevIntended, intended, tap.tapXdp() - tap.keyCenterXdp(),
               tap.tapYdp() - tap.keyCenterYdp(), tap.keyWidthDp(), tap.keyHeightDp(), false);
         }
       } else if (layout != null) {
@@ -391,7 +402,7 @@ public final class HexInputMethodService extends InputMethodService implements F
         if (k != null) {
           float cx = (k.left() + k.right()) * 0.5f;
           float cy = (k.top() + k.bottom()) * 0.5f;
-          personalStore.recordThumbSample(intended, tap.tapXdp() - cx, tap.tapYdp() - cy,
+          personalStore.recordThumbSample(prevIntended, intended, tap.tapXdp() - cx, tap.tapYdp() - cy,
               k.right() - k.left(), k.bottom() - k.top(), true);
         }
       }
@@ -457,6 +468,24 @@ public final class HexInputMethodService extends InputMethodService implements F
     CharSequence selected = c.getSelectedText(0);
     String context = EditorDeletePolicy.raw(editor.inputType) ? "" : before(words ? 256 : 1);
     var fix = words ? autocorrect.checkBackspaceUndo(context) : null;
+    if (fix != null && allowLearn && personalStore != null && spellChecker != null
+        && englishDictionary != null && !englishDictionary.contains(fix.original().toLowerCase(Locale.ROOT))) {
+      // If Android's built-in spellchecker recognizes an undone OOV word (e.g. valid English word
+      // missing from en_freq.txt), immediately whitelist it so it is never autocorrected again.
+      Boolean valid = spellChecker.isVerifiedValidCached(fix.original());
+      if (Boolean.TRUE.equals(valid)) {
+        personalStore.recordRejected(fix.original(), true);
+      } else if (valid == null) {
+        spellChecker.lookupOrQuery(fix.original());
+        final String undoneWord = fix.original();
+        main.postDelayed(() -> {
+          if (personalStore != null && spellChecker != null
+              && Boolean.TRUE.equals(spellChecker.isVerifiedValidCached(undoneWord))) {
+            personalStore.recordRejected(undoneWord, true);
+          }
+        }, 350L);
+      }
+    }
     if (words && (selected == null || selected.length() == 0)) {
       retypeTracker.onBackspace(context, fix != null);
     }

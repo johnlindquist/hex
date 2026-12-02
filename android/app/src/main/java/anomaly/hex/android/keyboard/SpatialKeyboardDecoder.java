@@ -477,6 +477,16 @@ public final class SpatialKeyboardDecoder {
    */
   static int coordinateCharCost(
       RetypeTracker.TapSample tap, char target, KeyboardLayout layout, PersonalAutocorrectStore store) {
+    return coordinateCharCost(tap, (char) 0, target, layout, store);
+  }
+
+  /**
+   * Continuous 2D Gaussian touch-coordinate cost for matching a recorded tap against a candidate letter,
+   * using learned per-key (mean, variance), bigram co-articulation (prevTarget -> target), and
+   * auto-tuned sweet-spot radius. Returns -1 if the tap is too far from the candidate key.
+   */
+  static int coordinateCharCost(
+      RetypeTracker.TapSample tap, char prevTarget, char target, KeyboardLayout layout, PersonalAutocorrectStore store) {
     if (tap == null || layout == null) return -1;
     KeyboardLayout.Key targetKey = layout.keyForChar(target);
     if (targetKey == null) return -1;
@@ -484,14 +494,21 @@ public final class SpatialKeyboardDecoder {
     float kh = Math.max(1f, targetKey.bottom() - targetKey.top());
     float cx = (targetKey.left() + targetKey.right()) * 0.5f;
     float cy = (targetKey.top() + targetKey.bottom()) * 0.5f;
-    float[] off = store != null ? store.thumbOffset(target) : null;
+    float[] off = store != null ? store.thumbOffset(prevTarget, target) : null;
     float acx = cx + (off != null ? off[0] : 0f);
     float acy = cy + (off != null ? off[1] : 0f);
-    float nx = (tap.tapXdp() - acx) / kw;
-    float ny = (tap.tapYdp() - acy) / kh;
+    float scaleX = kw;
+    float scaleY = kh;
+    if (store != null) {
+      float[] sig = store.thumbSigma(target, kw, kh);
+      scaleX = sig[0] * 4.0f;
+      scaleY = sig[1] * 4.5f;
+    }
+    float nx = (tap.tapXdp() - acx) / scaleX;
+    float ny = (tap.tapYdp() - acy) / scaleY;
     float dist = (float) Math.sqrt(nx * nx + ny * ny);
     if (dist > 1.55f) return -1;
-    final float sweetSpot = 0.22f;
+    float sweetSpot = store != null ? store.tuningParams().sweetSpotRadius() : TypingTuningParams.DEFAULTS.sweetSpotRadius();
     int base = dist <= sweetSpot
         ? 3
         : (int) Math.round(4.0 + (dist - sweetSpot) * (dist - sweetSpot) * 14.0);
@@ -539,7 +556,8 @@ public final class SpatialKeyboardDecoder {
       }
       int charCost;
       if (useCoords) {
-        charCost = coordinateCharCost(taps.get(i), b, layout, store);
+        char prevTarget = i > 0 ? target.charAt(i - 1) : 0;
+        charCost = coordinateCharCost(taps.get(i), prevTarget, b, layout, store);
         if (charCost < 0) return -1;
       } else {
         float dSq = WordDictionary.keyDistanceSq(a, b);

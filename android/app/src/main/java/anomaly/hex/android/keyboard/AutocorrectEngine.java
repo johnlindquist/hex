@@ -166,6 +166,22 @@ public final class AutocorrectEngine {
         return english && dictionary != null && dictionary.contains(lower);
     }
 
+    private volatile TypingTuningParams tuningOverride;
+
+    public void setTuningParamsOverride(TypingTuningParams override) {
+        this.tuningOverride = override;
+    }
+
+    private TypingTuningParams activeTuningParams() {
+        TypingTuningParams ov = tuningOverride;
+        if (ov != null) return ov;
+        return store != null ? store.tuningParams() : TypingTuningParams.DEFAULTS;
+    }
+
+    private boolean isPairBlocked(String lower, String candidate) {
+        return allowLearning && store != null && store.isPairBlocked(lower, candidate);
+    }
+
     public void setActiveTapContext(List<RetypeTracker.TapSample> taps, KeyboardLayout layout) {
         this.activeTapSamples = taps == null ? List.of() : taps;
         this.activeLayout = layout;
@@ -245,14 +261,14 @@ public final class AutocorrectEngine {
 
         // 2. Curated typo & contraction map
         String fix = fixes.get(lower);
-        if (fix != null && !word.equals(fix)) {
+        if (fix != null && !word.equals(fix) && !isPairBlocked(lower, fix)) {
             return new Correction(word, fix, CapitalizationRules.matchCase(caseSource, fix));
         }
 
         // 3. Two-letter neighbor/swap typo ("tk" -> "to", "fo" -> "of")
         if (english && dictionary != null && lower.length() == 2 && isPlainWord(lower)) {
             String twoFix = dictionary.bestTwoLetterFix(lower);
-            if (twoFix != null) {
+            if (twoFix != null && !isPairBlocked(lower, twoFix)) {
                 return new Correction(word, twoFix, CapitalizationRules.matchCase(caseSource, twoFix));
             }
         }
@@ -260,43 +276,54 @@ public final class AutocorrectEngine {
         // 4. Full 30k English frequency dictionary + screen/personal vocab + QWERTY spatial decoding
         if (english && dictionary != null && dictionary.size() > 0 && lower.length() >= 3 && isPlainWord(lower)) {
             if (!dictionary.contains(lower)) {
+                TypingTuningParams tp = activeTuningParams();
                 if (spatialMode) {
                     SpatialKeyboardDecoder.DecodeContext dc = decodeContext(prevWord);
                     List<WordDictionary.Candidate> spatial = SpatialKeyboardDecoder.decode(dictionary, lower, 4, dc);
                     String exactSbSplit = SpatialKeyboardDecoder.splitSpacebarMiss(dictionary, lower, dc);
+                    if (exactSbSplit != null && isPairBlocked(lower, exactSbSplit)) exactSbSplit = null;
                     String exactMissedSplit = dictionary.splitMissedSpace(lower);
+                    if (exactMissedSplit != null && isPairBlocked(lower, exactMissedSplit)) exactMissedSplit = null;
                     String exactSplit = exactSbSplit != null ? exactSbSplit : exactMissedSplit;
                     if (!spatial.isEmpty()) {
                         // Prefer local Gemma contextual pick if provided via spellSuggestions[0]
                         if (spellSuggestions != null && !spellSuggestions.isEmpty()) {
                             String reranked = spellSuggestions.get(0);
                             for (WordDictionary.Candidate c : spatial) {
-                                if (c.word().equalsIgnoreCase(reranked)) {
+                                if (c.word().equalsIgnoreCase(reranked) && !isPairBlocked(lower, c.word())) {
                                     String canon = canonicalFor(c.word());
                                     return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
                                 }
                             }
                         }
-                        WordDictionary.Candidate top = spatial.get(0);
-                        boolean fromDynamic = screenVocab.contains(top.word())
-                                || (allowLearning && store != null && store.isPersonalWord(top.word()));
-                        // Prefer an exact two-word split ("forthe"->"for the", "indid"->"I did", "upba"->"up a",
-                        // "tonset"->"to set") over an obscure (>3000) or high-cost (>=22) single-word guess.
-                        if (exactSplit != null && !fromDynamic && (top.rank() > 3000 || top.cost() >= 22)) {
-                            return new Correction(word, exactSplit, CapitalizationRules.matchCase(caseSource, exactSplit));
+                        WordDictionary.Candidate top = null;
+                        for (WordDictionary.Candidate c : spatial) {
+                            if (!isPairBlocked(lower, c.word())) {
+                                top = c;
+                                break;
+                            }
                         }
-                        boolean accept = top.cost() <= 24
-                                || (top.cost() <= 46 && (top.rank() < 6000 || fromDynamic))
-                                || (lower.length() >= 7 && top.cost() <= 58 && top.rank() < 18000);
-                        if (accept) {
-                            String canon = canonicalFor(top.word());
-                            return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
+                        if (top != null) {
+                            boolean fromDynamic = screenVocab.contains(top.word())
+                                    || (allowLearning && store != null && store.isPersonalWord(top.word()));
+                            // Prefer an exact two-word split ("forthe"->"for the", "indid"->"I did", "upba"->"up a",
+                            // "tonset"->"to set") over an obscure or high-cost single-word guess.
+                            if (exactSplit != null && !fromDynamic && (top.rank() > tp.splitBeatSingleRank() || top.cost() >= 22)) {
+                                return new Correction(word, exactSplit, CapitalizationRules.matchCase(caseSource, exactSplit));
+                            }
+                            boolean accept = top.cost() <= tp.autoReplaceMaxCost()
+                                    || (top.cost() <= tp.mediumRankMaxCost() && (top.rank() < 6000 || fromDynamic))
+                                    || (lower.length() >= 7 && top.cost() <= 58 && top.rank() < 18000);
+                            if (accept) {
+                                String canon = canonicalFor(top.word());
+                                return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
+                            }
                         }
                     }
                     String sbSplit = exactSbSplit != null
                             ? exactSbSplit
                             : SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dictionary, lower, dc);
-                    if (sbSplit != null) {
+                    if (sbSplit != null && !isPairBlocked(lower, sbSplit)) {
                         return new Correction(word, sbSplit, CapitalizationRules.matchCase(caseSource, sbSplit));
                     }
                     if (exactMissedSplit != null) {
@@ -306,15 +333,18 @@ public final class AutocorrectEngine {
                 }
                 List<WordDictionary.Candidate> edits = dictionary.bestEdits(lower, 1);
                 String split = dictionary.splitMissedSpace(lower);
+                if (split != null && isPairBlocked(lower, split)) split = null;
                 if (!edits.isEmpty()) {
                     WordDictionary.Candidate top = edits.get(0);
-                    // Prefer a high-frequency missed-space split ("upto" -> "up to") over a rare 1-edit word ("upton").
-                    if (split != null && top.rank() > 3000) {
-                        return new Correction(word, split, CapitalizationRules.matchCase(caseSource, split));
-                    }
-                    if (top.rank() < 31000 && (top.cost() <= 14 || lower.length() >= 5)) {
-                        String canon = canonicalFor(top.word());
-                        return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
+                    if (!isPairBlocked(lower, top.word())) {
+                        // Prefer a high-frequency missed-space split ("upto" -> "up to") over a rare 1-edit word ("upton").
+                        if (split != null && top.rank() > tp.splitBeatSingleRank()) {
+                            return new Correction(word, split, CapitalizationRules.matchCase(caseSource, split));
+                        }
+                        if (top.rank() < 31000 && (top.cost() <= 14 || lower.length() >= 5)) {
+                            String canon = canonicalFor(top.word());
+                            return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
+                        }
                     }
                 }
                 if (split != null) {
@@ -419,7 +449,10 @@ public final class AutocorrectEngine {
         clearUndo();
         if (undo != null) {
             suppress(undo.original);
-            if (allowLearning && store != null) store.recordRejected(undo.original, false);
+            if (allowLearning && store != null) {
+                store.recordRejectedPair(undo.original, undo.replacement);
+                store.recordRejected(undo.original, false);
+            }
         }
         return undo;
     }

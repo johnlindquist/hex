@@ -221,6 +221,9 @@ public final class FullKeyboardView extends FrameLayout {
     public void setNextLetterWeights(float[] weights) {
         plane.setNextLetterWeights(weights);
     }
+    public void setNextLetterContext(float[] weights, char prevChar) {
+        plane.setNextLetterContext(weights, prevChar);
+    }
     public KeyboardLayout currentLayout() {
         return plane.currentLayout();
     }

@@ -9,7 +9,8 @@ import static anomaly.hex.android.keyboard.KeyboardLayout.KeyKind;
  * edge grazes never false-trigger.
  */
 final class TwoThumbSpaceDetector {
-    static final long CHORD_WINDOW_MS = 35L;
+    static final long DEFAULT_CHORD_WINDOW_MS = 35L;
+    static final long CHORD_WINDOW_MS = DEFAULT_CHORD_WINDOW_MS;
     static final float MIN_SEPARATION_FLOOR_DP = 72f;
     static final float MIN_SEPARATION_RATIO = 0.22f;
 
@@ -17,6 +18,19 @@ final class TwoThumbSpaceDetector {
 
     static float minSeparationDp(float keyboardWidthDp) {
         return Math.max(MIN_SEPARATION_FLOOR_DP, keyboardWidthDp * MIN_SEPARATION_RATIO);
+    }
+
+    static boolean isSimultaneousThumbTap(
+            boolean enabled,
+            KeyKind firstKind,
+            float firstXdp,
+            long firstDownMs,
+            KeyKind secondKind,
+            float secondXdp,
+            long secondDownMs,
+            float keyboardWidthDp) {
+        return isSimultaneousThumbTap(enabled, firstKind, firstXdp, firstDownMs,
+                secondKind, secondXdp, secondDownMs, keyboardWidthDp, DEFAULT_CHORD_WINDOW_MS);
     }
 
     /**
@@ -32,11 +46,12 @@ final class TwoThumbSpaceDetector {
             KeyKind secondKind,
             float secondXdp,
             long secondDownMs,
-            float keyboardWidthDp) {
+            float keyboardWidthDp,
+            long chordWindowMs) {
         if (!enabled) return false;
         if (firstKind != KeyKind.CHAR || secondKind != KeyKind.CHAR) return false;
         long deltaMs = secondDownMs - firstDownMs;
-        if (deltaMs < 0 || deltaMs > CHORD_WINDOW_MS) return false;
+        if (deltaMs < 0 || deltaMs > chordWindowMs) return false;
         float sepDp = Math.abs(secondXdp - firstXdp);
         return sepDp >= minSeparationDp(keyboardWidthDp);
     }

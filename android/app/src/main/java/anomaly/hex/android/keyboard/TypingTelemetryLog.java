@@ -84,6 +84,21 @@ public final class TypingTelemetryLog {
         } catch (JSONException ignored) {}
     }
 
+    public void logTune(int eventsRead, int scoreBefore, int scoreAfter,
+                        long chordMs, float hitboxBias, int maxCost, int medCost, int splitRank) {
+        try {
+            enqueue(base("tune")
+                    .put("events", eventsRead)
+                    .put("before", scoreBefore)
+                    .put("after", scoreAfter)
+                    .put("chordMs", chordMs)
+                    .put("bias", round1(hitboxBias * 100f) / 100f)
+                    .put("maxCost", maxCost)
+                    .put("medCost", medCost)
+                    .put("splitRank", splitRank));
+        } catch (JSONException ignored) {}
+    }
+
     public void logSpace(String rawWord, String fixedWord, String via) {
         try {
             JSONObject o = base("space")

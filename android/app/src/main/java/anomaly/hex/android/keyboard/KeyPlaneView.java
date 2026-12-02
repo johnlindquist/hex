@@ -57,6 +57,7 @@ public final class KeyPlaneView extends View {
     private boolean quickAccentsEnabled;
     private PersonalAutocorrectStore personalStore;
     private float[] nextLetterWeights;
+    private char prevWordChar;
 
     KeyPlaneView(Context c, Input host, Runnable openEmoji) {
         super(c); this.host = host; this.openEmoji = openEmoji;
@@ -86,7 +87,11 @@ public final class KeyPlaneView extends View {
         personalStore = store;
     }
     void setNextLetterWeights(float[] weights) {
+        setNextLetterContext(weights, (char) 0);
+    }
+    void setNextLetterContext(float[] weights, char prevChar) {
         nextLetterWeights = weights;
+        prevWordChar = prevChar;
     }
     KeyboardLayout currentLayout() {
         return layout;
@@ -95,7 +100,7 @@ public final class KeyPlaneView extends View {
         if (k == null) return false;
         if (k.hitTest(x, y)) return true;
         return k.kind() == KeyKind.CHAR && layer == Layer.LETTERS && (personalStore != null || nextLetterWeights != null)
-                && layout != null && layout.hitTestAdaptive(x, y, personalStore, nextLetterWeights) == k;
+                && layout != null && layout.hitTestAdaptive(x, y, personalStore, nextLetterWeights, prevWordChar) == k;
     }
     void field(FieldKind kind, String label) {
         field(kind, label, Layer.LETTERS, true);
@@ -326,13 +331,16 @@ public final class KeyPlaneView extends View {
             float tx=e.getX(i)/density(), ty=e.getY(i)/density();
             Key rawHit=layout.hitTest(tx, ty);
             Key hit=(layer==Layer.LETTERS && (personalStore!=null || nextLetterWeights!=null))
-                    ? layout.hitTestAdaptive(tx, ty, personalStore, nextLetterWeights) : rawHit;
+                    ? layout.hitTestAdaptive(tx, ty, personalStore, nextLetterWeights, prevWordChar) : rawHit;
             if(a==MotionEvent.ACTION_DOWN) reset();
             else {
                 if(dragging) return true;
+                long chordWindowMs = personalStore != null
+                        ? personalStore.tuningParams().twoThumbChordMs()
+                        : TwoThumbSpaceDetector.DEFAULT_CHORD_WINDOW_MS;
                 if(down!=null && hit!=null && TwoThumbSpaceDetector.isSimultaneousThumbTap(
                         twoThumbSpace, down.kind(), origin, started,
-                        hit.kind(), tx, e.getEventTime(), getWidth()/density())) {
+                        hit.kind(), tx, e.getEventTime(), getWidth()/density(), chordWindowMs)) {
                     removeCallbacks(repeat); removeCallbacks(accent); removeCallbacks(spaceHold);
                     down=null; pointer=-1; variants=null; dragging=false; chordConsumed=true;
                     if(haptics) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -406,7 +414,7 @@ public final class KeyPlaneView extends View {
         } else if(a==MotionEvent.ACTION_MOVE && !stillOnKey(down,x,y)) {
             if(down.kind()==KeyKind.CHAR) {
                 Key under=(layer==Layer.LETTERS && (personalStore!=null || nextLetterWeights!=null))
-                        ? layout.hitTestAdaptive(x,y,personalStore,nextLetterWeights) : layout.hitTest(x,y);
+                        ? layout.hitTestAdaptive(x,y,personalStore,nextLetterWeights,prevWordChar) : layout.hitTest(x,y);
                 if(under!=null && under.kind()==KeyKind.CHAR) {
                     down=under; origin=x; removeCallbacks(accent); postDelayed(accent,400);
                 } else {

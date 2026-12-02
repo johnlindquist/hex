@@ -62,6 +62,20 @@ final class SystemSpellChecker implements SpellCheckerSession.SpellCheckerSessio
         return List.of();
     }
 
+    /**
+     * Checks whether the system spellchecker has already verified {@code word} as valid
+     * (cached empty suggestions or exact match). Returns null if not yet cached.
+     */
+    Boolean isVerifiedValidCached(String word) {
+        if (word == null || word.length() < 3) return null;
+        String key = word.toLowerCase(Locale.ROOT);
+        synchronized (cache) {
+            List<String> hit = cache.get(key);
+            if (hit == null) return null;
+            return hit.isEmpty() || hit.get(0).equalsIgnoreCase(word);
+        }
+    }
+
     @Override public void onGetSuggestions(SuggestionsInfo[] results) {
         if (results == null) return;
     }

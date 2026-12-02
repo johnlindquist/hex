@@ -15,29 +15,44 @@ public final class PersonalAutocorrectStore {
     private static final int MAX_ENTRIES = 2000;
     private static final int MAX_PERSONAL_WORDS = 3000;
     private static final int MAX_BIGRAMS = 2000;
+    private static final int MAX_BLOCKED_PAIRS = 1000;
+    private static final int MAX_BIGRAM_OFFSETS = 250;
+    private static final float DEFAULT_VAR_X = 72.25f; // 8.5 dp^2
+    private static final float DEFAULT_VAR_Y = 81.00f; // 9.0 dp^2
     private static final String PREFS = "hex_autocorrect_learn";
     private static final String KEY_LEARNED = "learned_pairs";
     private static final String KEY_PENDING = "pending_pairs";
     private static final String KEY_KEEP = "keep_words";
     private static final String KEY_REJECTS = "reject_counts";
+    private static final String KEY_BLOCKED_PAIRS = "blocked_pairs";
     private static final String KEY_WORD_COUNTS = "word_counts";
     private static final String KEY_BIGRAMS = "bigram_counts";
     private static final String KEY_CHAR_SLIPS = "char_slips";
     private static final String KEY_THUMB_OFFSETS = "thumb_offsets";
+    private static final String KEY_BIGRAM_OFFSETS = "bigram_offsets";
+    private static final String KEY_TUNING_PARAMS = "tuning_params";
 
     private record PendingFix(String replacement, int count) {}
     public record WordUsage(String canonical, int count) {}
-    public record ThumbOffset(float dx, float dy, int count) {}
+    public record ThumbOffset(float dx, float dy, float varX, float varY, int count) {
+        public ThumbOffset(float dx, float dy, int count) {
+            this(dx, dy, DEFAULT_VAR_X, DEFAULT_VAR_Y, count);
+        }
+    }
+    public record BigramOffset(float dx, float dy, int count) {}
 
     private final SharedPreferences prefs;
     private final LinkedHashMap<String, String> learned = new LinkedHashMap<>();
     private final LinkedHashMap<String, PendingFix> pending = new LinkedHashMap<>();
     private final LinkedHashSet<String> keepWords = new LinkedHashSet<>();
     private final HashMap<String, Integer> rejectCounts = new HashMap<>();
+    private final LinkedHashSet<String> blockedPairs = new LinkedHashSet<>();
     private final LinkedHashMap<String, WordUsage> wordCounts = new LinkedHashMap<>();
     private final LinkedHashMap<String, Integer> bigramCounts = new LinkedHashMap<>();
     private final HashMap<String, Integer> charSlips = new HashMap<>();
     private final HashMap<Character, ThumbOffset> thumbOffsets = new HashMap<>();
+    private final LinkedHashMap<String, BigramOffset> bigramOffsets = new LinkedHashMap<>();
+    private volatile TypingTuningParams tuningParams = TypingTuningParams.DEFAULTS;
 
     public PersonalAutocorrectStore(Context ctx) {
         this(ctx == null ? null : ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE));
@@ -185,8 +200,28 @@ public final class PersonalAutocorrectStore {
      * Updates the per-key thumb landing offset EMA (in dp relative to the geometric key center).
      * Corrections (where we know the tap aimed at {@code intendedKey}) learn faster than clean taps.
      */
+    public TypingTuningParams tuningParams() {
+        return tuningParams;
+    }
+
+    public synchronized void setTuningParams(TypingTuningParams params) {
+        if (params == null) return;
+        this.tuningParams = params;
+        save();
+    }
+
     public synchronized void recordThumbSample(
             char intendedKey, float dxDp, float dyDp, float keyWidthDp, float keyHeightDp, boolean fromCorrection) {
+        recordThumbSample((char) 0, intendedKey, dxDp, dyDp, keyWidthDp, keyHeightDp, fromCorrection);
+    }
+
+    /**
+     * Updates the per-key 2D Gaussian (mean dx/dy + exponential moving variance) and optional
+     * bigram co-articulation offset (prevKey -> intendedKey) in dp relative to the key center.
+     * Corrections (where we know the tap aimed at {@code intendedKey}) learn faster than clean taps.
+     */
+    public synchronized void recordThumbSample(
+            char prevKey, char intendedKey, float dxDp, float dyDp, float keyWidthDp, float keyHeightDp, boolean fromCorrection) {
         char k = Character.toLowerCase(intendedKey);
         if (k < 'a' || k > 'z' || keyWidthDp <= 0f || keyHeightDp <= 0f) return;
         if (Math.abs(dxDp) > keyWidthDp * 1.15f || Math.abs(dyDp) > keyHeightDp * 1.05f) return;
@@ -201,34 +236,103 @@ public final class PersonalAutocorrectStore {
 
         ThumbOffset prev = thumbOffsets.get(k);
         float alpha = fromCorrection ? 0.24f : 0.10f;
-        float nextDx, nextDy;
+        float nextDx, nextDy, nextVarX, nextVarY;
         int nextCount;
         if (prev == null) {
             nextDx = sx * (fromCorrection ? 0.6f : 0.4f);
             nextDy = sy * (fromCorrection ? 0.6f : 0.4f);
+            nextVarX = DEFAULT_VAR_X;
+            nextVarY = DEFAULT_VAR_Y;
             nextCount = fromCorrection ? 2 : 1;
         } else {
-            nextDx = prev.dx() + alpha * (sx - prev.dx());
-            nextDy = prev.dy() + alpha * (sy - prev.dy());
+            float diffX = sx - prev.dx();
+            float diffY = sy - prev.dy();
+            nextDx = prev.dx() + alpha * diffX;
+            nextDy = prev.dy() + alpha * diffY;
+            float vAlpha = fromCorrection ? 0.12f : 0.06f;
+            nextVarX = Math.max(16f, Math.min(256f, prev.varX() + vAlpha * (diffX * diffX - prev.varX())));
+            nextVarY = Math.max(16f, Math.min(324f, prev.varY() + vAlpha * (diffY * diffY - prev.varY())));
             nextCount = Math.min(10000, prev.count() + (fromCorrection ? 2 : 1));
         }
         nextDx = Math.max(-maxX, Math.min(maxX, nextDx));
         nextDy = Math.max(-maxY, Math.min(maxY, nextDy));
-        thumbOffsets.put(k, new ThumbOffset(nextDx, nextDy, nextCount));
+        thumbOffsets.put(k, new ThumbOffset(nextDx, nextDy, nextVarX, nextVarY, nextCount));
+
+        // Co-articulation delta: learn how landing on `k` shifts relative to `k`'s mean when preceded by `prevKey`.
+        char pk = Character.toLowerCase(prevKey);
+        if (pk >= 'a' && pk <= 'z') {
+            String bKey = pk + "" + k;
+            float relX = Math.max(-9.0f, Math.min(9.0f, sx - nextDx));
+            float relY = Math.max(-9.0f, Math.min(9.0f, sy - nextDy));
+            BigramOffset prevBo = bigramOffsets.remove(bKey);
+            float bAlpha = fromCorrection ? 0.22f : 0.12f;
+            BigramOffset nextBo;
+            if (prevBo == null) {
+                nextBo = new BigramOffset(relX * 0.4f, relY * 0.4f, fromCorrection ? 2 : 1);
+            } else {
+                float bdx = Math.max(-9.0f, Math.min(9.0f, prevBo.dx() + bAlpha * (relX - prevBo.dx())));
+                float bdy = Math.max(-9.0f, Math.min(9.0f, prevBo.dy() + bAlpha * (relY - prevBo.dy())));
+                nextBo = new BigramOffset(bdx, bdy, Math.min(5000, prevBo.count() + (fromCorrection ? 2 : 1)));
+            }
+            bigramOffsets.put(bKey, nextBo);
+            while (bigramOffsets.size() > MAX_BIGRAM_OFFSETS) {
+                bigramOffsets.remove(bigramOffsets.keySet().iterator().next());
+            }
+        }
         save();
     }
 
     /** Returns the ramp-in-scaled (dx, dy) offset in dp for a letter key, or null if untrained. */
     public synchronized float[] thumbOffset(char key) {
+        return thumbOffset((char) 0, key);
+    }
+
+    /** Returns the combined per-key + bigram co-articulation (dx, dy) offset in dp, or null if untrained. */
+    public synchronized float[] thumbOffset(char prevKey, char key) {
         char k = Character.toLowerCase(key);
         ThumbOffset o = thumbOffsets.get(k);
         if (o == null || o.count() <= 0) return null;
         float scale = Math.min(1.0f, o.count() / 4.0f);
-        return new float[] { o.dx() * scale, o.dy() * scale };
+        float dx = o.dx() * scale;
+        float dy = o.dy() * scale;
+        char pk = Character.toLowerCase(prevKey);
+        if (pk >= 'a' && pk <= 'z') {
+            BigramOffset bo = bigramOffsets.get(pk + "" + k);
+            if (bo != null && bo.count() >= 3) {
+                float bScale = Math.min(1.0f, (bo.count() - 2) / 12.0f);
+                dx += bo.dx() * bScale;
+                dy += bo.dy() * bScale;
+            }
+        }
+        return new float[] { dx, dy };
+    }
+
+    /**
+     * Returns learned per-key Gaussian standard deviations (sigmaX, sigmaY) in dp, smoothly blended
+     * from geometric key size prior so Mahalanobis scoring adapts to narrow vs wide touch spread.
+     */
+    public synchronized float[] thumbSigma(char key, float keyWidthDp, float keyHeightDp) {
+        float priorX = Math.max(6.0f, keyWidthDp * 0.25f);
+        float priorY = Math.max(6.5f, keyHeightDp * 0.22f);
+        char k = Character.toLowerCase(key);
+        ThumbOffset o = thumbOffsets.get(k);
+        if (o == null || o.count() < 5) return new float[] { priorX, priorY };
+        float w = Math.min(1.0f, (o.count() - 4) / 20.0f);
+        float sx = (float) Math.sqrt(Math.max(16f, o.varX()));
+        float sy = (float) Math.sqrt(Math.max(16f, o.varY()));
+        float outX = priorX * (1f - w) + sx * w;
+        float outY = priorY * (1f - w) + sy * w;
+        outX = Math.max(keyWidthDp * 0.16f, Math.min(keyWidthDp * 0.38f, outX));
+        outY = Math.max(keyHeightDp * 0.14f, Math.min(keyHeightDp * 0.36f, outY));
+        return new float[] { outX, outY };
     }
 
     public synchronized int thumbOffsetKeyCount() {
         return thumbOffsets.size();
+    }
+
+    public synchronized int bigramOffsetCount() {
+        return bigramOffsets.size();
     }
 
     private static boolean hasInternalUpper(String w) {
@@ -255,6 +359,16 @@ public final class PersonalAutocorrectStore {
         String aNoApos = aRaw.replace("'", "");
         String bNoApos = bRaw.replace("'", "");
         if (aNoApos.equals(bNoApos)) return true; // e.g. "Im" -> "I'm", "dont" -> "don't"
+        // Allow 2-word spacebar-miss retypes (e.g. "upba" -> "up a", "tontryb" -> "to try", "forthe" -> "for the")
+        int sp = bNoApos.indexOf(' ');
+        if (sp > 0 && sp == bNoApos.lastIndexOf(' ') && sp + 1 < bNoApos.length() && aNoApos.indexOf(' ') < 0) {
+            String joined = bNoApos.substring(0, sp) + bNoApos.substring(sp + 1);
+            if (aNoApos.equals(joined)) return true;
+            if (aNoApos.length() >= joined.length() && aNoApos.length() <= joined.length() + 2
+                    && slipCost(aNoApos, joined) <= 2.0) {
+                return true;
+            }
+        }
         if (aNoApos.length() < 2 || bNoApos.length() < 2) return false;
         char a0 = aNoApos.charAt(0), b0 = bNoApos.charAt(0);
         char a1 = aNoApos.charAt(1), b1 = bNoApos.charAt(1);
@@ -380,19 +494,56 @@ public final class PersonalAutocorrectStore {
         save();
     }
 
-    /** User rejected an autocorrection (1 explicit Slot 0 verbatim tap or 2+ Backspace undos -> keep). */
+    /**
+     * Records a specific autocorrect replacement that the user undid (e.g. "ro" -> "or",
+     * "granola" -> "grab los") so that exact bad swap is never repeated, while still allowing
+     * better replacements (e.g. "ro" -> "to") to work and be learned.
+     */
+    public synchronized void recordRejectedPair(String typed, String rejectedReplacement) {
+        if (typed == null || rejectedReplacement == null) return;
+        String k = typed.trim().toLowerCase(Locale.ROOT);
+        String v = rejectedReplacement.trim().toLowerCase(Locale.ROOT);
+        if (k.length() < 2 || v.isEmpty() || k.equals(v)) return;
+        String pair = k + "\t" + v;
+        blockedPairs.remove(pair);
+        blockedPairs.add(pair);
+        while (blockedPairs.size() > MAX_BLOCKED_PAIRS) {
+            blockedPairs.remove(blockedPairs.iterator().next());
+        }
+        if (v.equalsIgnoreCase(learned.get(k))) {
+            learned.remove(k);
+        }
+        PendingFix pf = pending.get(k);
+        if (pf != null && pf.replacement.equalsIgnoreCase(v)) {
+            pending.remove(k);
+        }
+        save();
+    }
+
+    public synchronized boolean isPairBlocked(String typedLower, String candidateLower) {
+        if (typedLower == null || candidateLower == null) return false;
+        return blockedPairs.contains(typedLower.toLowerCase(Locale.ROOT) + "\t" + candidateLower.toLowerCase(Locale.ROOT));
+    }
+
+    /** User rejected an autocorrection (1 explicit Slot 0 verbatim tap, 1 undo on a capitalized proper noun, or 2+ Backspace undos -> keep). */
     public synchronized void recordRejected(String typed, boolean explicitVerbatim) {
         if (typed == null) return;
-        String key = typed.trim().toLowerCase(Locale.ROOT);
+        String raw = typed.trim();
+        String key = raw.toLowerCase(Locale.ROOT);
         if (key.isEmpty()) return;
         learned.remove(key);
-        pending.remove(key);
         // Never blacklist 1-letter tokens like "i" from autocorrecting to "I".
         if (key.length() < 2) {
             save();
             return;
         }
-        int threshold = (!explicitVerbatim && !hasVowel(key)) ? 3 : 2;
+        // Protect capitalized OOV proper nouns ("Astra", "Bambu", "Herdr") on the very first undo.
+        boolean titleCasedProperNoun = !explicitVerbatim
+                && raw.length() >= 3
+                && Character.isUpperCase(raw.charAt(0))
+                && raw.substring(1).equals(key.substring(1))
+                && hasVowel(key);
+        int threshold = titleCasedProperNoun ? 1 : ((!explicitVerbatim && !hasVowel(key)) ? 3 : 2);
         int count = rejectCounts.getOrDefault(key, 0) + (explicitVerbatim ? threshold : 1);
         if (count >= threshold) {
             keepWords.remove(key);
@@ -470,18 +621,41 @@ public final class PersonalAutocorrectStore {
                 }
             }
         }
+        String bp = prefs.getString(KEY_BLOCKED_PAIRS, "");
+        if (bp != null && !bp.isEmpty()) {
+            for (String line : bp.split("\n")) {
+                if (line.indexOf('\t') > 0) blockedPairs.add(line);
+            }
+        }
         String to = prefs.getString(KEY_THUMB_OFFSETS, "");
         if (to != null && !to.isEmpty()) {
             for (String line : to.split("\n")) {
-                String[] parts = line.split("\t", 4);
-                if (parts.length == 4 && parts[0].length() == 1) {
+                String[] parts = line.split("\t", 6);
+                if (parts.length >= 4 && parts[0].length() == 1) {
                     try {
-                        thumbOffsets.put(parts[0].charAt(0), new ThumbOffset(
+                        float dx = Float.parseFloat(parts[1]);
+                        float dy = Float.parseFloat(parts[2]);
+                        int cnt = Integer.parseInt(parts[3]);
+                        float vx = parts.length >= 6 ? Float.parseFloat(parts[4]) : DEFAULT_VAR_X;
+                        float vy = parts.length >= 6 ? Float.parseFloat(parts[5]) : DEFAULT_VAR_Y;
+                        thumbOffsets.put(parts[0].charAt(0), new ThumbOffset(dx, dy, vx, vy, cnt));
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        String bo = prefs.getString(KEY_BIGRAM_OFFSETS, "");
+        if (bo != null && !bo.isEmpty()) {
+            for (String line : bo.split("\n")) {
+                String[] parts = line.split("\t", 4);
+                if (parts.length == 4 && parts[0].length() == 2) {
+                    try {
+                        bigramOffsets.put(parts[0], new BigramOffset(
                                 Float.parseFloat(parts[1]), Float.parseFloat(parts[2]), Integer.parseInt(parts[3])));
                     } catch (NumberFormatException ignored) {}
                 }
             }
         }
+        tuningParams = TypingTuningParams.deserialize(prefs.getString(KEY_TUNING_PARAMS, ""));
         if (sanitizeLoadedData()) save();
     }
 
@@ -532,23 +706,38 @@ public final class PersonalAutocorrectStore {
         for (var e : bigramCounts.entrySet()) sbBg.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
         StringBuilder sbSl = new StringBuilder();
         for (var e : charSlips.entrySet()) sbSl.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        StringBuilder sbBp = new StringBuilder();
+        for (String bp : blockedPairs) sbBp.append(bp).append('\n');
         StringBuilder sbTo = new StringBuilder();
         for (var e : thumbOffsets.entrySet()) {
             ThumbOffset o = e.getValue();
             sbTo.append(e.getKey()).append('\t')
                     .append(String.format(Locale.ROOT, "%.2f", o.dx())).append('\t')
                     .append(String.format(Locale.ROOT, "%.2f", o.dy())).append('\t')
-                    .append(o.count()).append('\n');
+                    .append(o.count()).append('\t')
+                    .append(String.format(Locale.ROOT, "%.1f", o.varX())).append('\t')
+                    .append(String.format(Locale.ROOT, "%.1f", o.varY())).append('\n');
+        }
+        StringBuilder sbBo = new StringBuilder();
+        for (var e : bigramOffsets.entrySet()) {
+            BigramOffset bo = e.getValue();
+            sbBo.append(e.getKey()).append('\t')
+                    .append(String.format(Locale.ROOT, "%.2f", bo.dx())).append('\t')
+                    .append(String.format(Locale.ROOT, "%.2f", bo.dy())).append('\t')
+                    .append(bo.count()).append('\n');
         }
         prefs.edit()
                 .putString(KEY_LEARNED, sbLearned.toString())
                 .putString(KEY_PENDING, sbPending.toString())
                 .putString(KEY_KEEP, sbKeep.toString())
                 .putString(KEY_REJECTS, sbRej.toString())
+                .putString(KEY_BLOCKED_PAIRS, sbBp.toString())
                 .putString(KEY_WORD_COUNTS, sbWc.toString())
                 .putString(KEY_BIGRAMS, sbBg.toString())
                 .putString(KEY_CHAR_SLIPS, sbSl.toString())
                 .putString(KEY_THUMB_OFFSETS, sbTo.toString())
+                .putString(KEY_BIGRAM_OFFSETS, sbBo.toString())
+                .putString(KEY_TUNING_PARAMS, tuningParams.serialize())
                 .apply();
     }
 }
