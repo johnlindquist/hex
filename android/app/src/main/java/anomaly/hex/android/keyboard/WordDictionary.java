@@ -107,7 +107,9 @@ public final class WordDictionary {
             "refactor", "refactors", "refactored", "refactoring",
             "onboarding", "autocorrect", "hitbox", "hitboxes",
             "webhook", "webhooks", "async", "await", "llm", "llms",
-            "herdr", "anker", "matic"
+            "herdr", "anker", "matic",
+            "granola", "subagent", "subagents", "agentic", "bambu",
+            "dominos", "dominoes", "minecraft", "scoot", "cancelled", "canceled"
     );
 
     public static WordDictionary load(InputStream in) throws IOException {

@@ -83,13 +83,25 @@ public final class SpatialKeyboardDecoder {
         }
       }
 
-      // 2b. Terminal spacebar-neighbor graze (e.g. "musicn" -> "music", "qualitym" -> "quality")
+      // 2b. Terminal spacebar-neighbor graze (e.g. "ifn"->"if", "forn"->"for", "musicn"->"music", "wstchingn"->"watching")
       char lastCh = lower.charAt(n - 1);
-      if (n >= 4 && (lastCh == 'c' || lastCh == 'v' || lastCh == 'b' || lastCh == 'n' || lastCh == 'm')) {
+      if (n >= 3 && (lastCh == 'c' || lastCh == 'v' || lastCh == 'b' || lastCh == 'n' || lastCh == 'm')) {
         String trimmed = lower.substring(0, n - 1);
         int rank = dict.rankOf(trimmed);
-        if (rank >= 0 && rank < 8000) {
-          putBest(best, trimmed, effectiveRank(rank, trimmed, screen, store), 11);
+        int maxRank = n == 3 ? 250 : 10000;
+        if (rank >= 0 && rank < maxRank) {
+          putBest(best, trimmed, effectiveRank(rank, trimmed, screen, store), 10);
+        } else if (n >= 5 && rank < 0) {
+          // Compound: 1 adjacent-key slip + terminal spacebar-neighbor graze ("wstchingn"->"watching", "rexentn"->"recent")
+          for (String w : dict.wordsOfLength(n - 1)) {
+            int c1 = spatialSameLengthCost(trimmed, w, 1, store);
+            if (c1 > 0) {
+              int wr = dict.rankOf(w);
+              if (wr >= 0 && wr < 8000) {
+                putBest(best, w, effectiveRank(wr, w, screen, store), c1 + 9);
+              }
+            }
+          }
         }
       }
 
@@ -195,8 +207,9 @@ public final class SpatialKeyboardDecoder {
       if (rLeft < 0) continue;
       int rRight = splitWordRank(dict, right, screen, store);
       if (rRight < 0) continue;
-      // Avoid splitting very short obscure fragments unless both are very common words
+      // Avoid splitting very short obscure fragments (e.g. "intbe" -> "int be") unless both are common words
       if ((left.length() == 1 || right.length() == 1) && (rLeft > 1200 || rRight > 1200)) continue;
+      if ((left.length() <= 3 && rLeft > 2000) || (right.length() <= 3 && rRight > 2000)) continue;
       int score = rLeft + rRight;
       // Slight preference for b/v/n which sit dead-center above the spacebar
       if (mid == 'c' || mid == 'm') score += 400;
@@ -205,6 +218,74 @@ public final class SpatialKeyboardDecoder {
         String leftOut = left.equals("i") ? "I" : left;
         String rightOut = right.equals("i") ? "I" : right;
         best = leftOut + " " + rightOut;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * High-precision fuzzy spacebar-miss splitter for live Spacebar auto-replace.
+   * Unlike {@link #splitSpacebarMissCandidates} (which is permissive for the picker UI),
+   * this refuses speculative double-edited splits on unknown words (e.g. "granola" -> "grab los",
+   * "subagent" -> "us agent") while catching genuine misses like "createbab" -> "create a",
+   * "tontryb" -> "to try", and "didnyou" -> "did you".
+   */
+  public static String splitSpacebarMissForAutocorrect(WordDictionary dict, String lower, DecodeContext ctx) {
+    if (dict == null || lower == null || lower.length() < 5 || lower.length() > 20 || dict.contains(lower)) {
+      return null;
+    }
+    DecodeContext dc = ctx == null ? DecodeContext.EMPTY : ctx;
+    Map<String, String> screen = dc.screenWords() == null ? Map.of() : dc.screenWords();
+    PersonalAutocorrectStore store = dc.personalStore();
+    if (screen.containsKey(lower) || (store != null && store.isPersonalWord(lower))) return null;
+
+    // Try exact split first, then after stripping one trailing spacebar-neighbor graze (e.g. "tontryb" -> "tontry")
+    String exact = splitSpacebarMiss(dict, lower, dc);
+    if (exact != null) return exact;
+    String base = lower;
+    char tail = lower.charAt(lower.length() - 1);
+    if (lower.length() >= 6 && (tail == 'c' || tail == 'v' || tail == 'b' || tail == 'n' || tail == 'm')) {
+      String stripped = lower.substring(0, lower.length() - 1);
+      String strippedExact = splitSpacebarMiss(dict, stripped, dc);
+      if (strippedExact != null) return strippedExact;
+      base = stripped;
+    }
+
+    String best = null;
+    int bestScore = Integer.MAX_VALUE;
+    int n = base.length();
+    DecodeContext halfCtx = new DecodeContext(null, screen, store);
+    for (int i = 2; i < n - 1; i++) {
+      char mid = base.charAt(i);
+      if (mid != 'c' && mid != 'v' && mid != 'b' && mid != 'n' && mid != 'm') continue;
+      String left = base.substring(0, i);
+      String right = base.substring(i + 1);
+      List<WordDictionary.Candidate> leftCands = splitHalfCandidates(dict, left, screen, store, halfCtx);
+      if (leftCands.isEmpty()) continue;
+      List<WordDictionary.Candidate> rightCands = splitHalfCandidates(dict, right, screen, store, halfCtx);
+      if (rightCands.isEmpty()) continue;
+      for (WordDictionary.Candidate lc : leftCands) {
+        for (WordDictionary.Candidate rc : rightCands) {
+          if (lc.rank() > 1200 || rc.rank() > 1200) continue;
+          boolean bigram = CommonBigrams.isCommon(lc.word(), rc.word())
+              || (store != null && store.bigramCount(lc.word(), rc.word()) > 0);
+          // For live Spacebar auto-replace, any fuzzy (edited) split must form a known bigram
+          // so unknown words like "subagent" ("us agent") or "granola" ("grab los") never split.
+          if (!bigram) continue;
+          if (lc.cost() > 0 && rc.cost() > 0) {
+            if (lc.cost() + rc.cost() > 26) continue;
+          } else if (lc.cost() + rc.cost() > 16) {
+            continue;
+          }
+          int score = (lc.cost() + rc.cost()) * 1000 + lc.rank() + rc.rank() - (bigram ? 15000 : 0);
+          if (mid == 'c' || mid == 'm') score += 2000;
+          if (score < bestScore) {
+            bestScore = score;
+            String leftOut = lc.word().equals("i") ? "I" : lc.word();
+            String rightOut = rc.word().equals("i") ? "I" : rc.word();
+            best = leftOut + " " + rightOut;
+          }
+        }
       }
     }
     return best;

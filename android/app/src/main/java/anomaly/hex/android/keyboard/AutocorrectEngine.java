@@ -285,16 +285,9 @@ public final class AutocorrectEngine {
                             return new Correction(word, canon, CapitalizationRules.matchCase(caseSource, canon));
                         }
                     }
-                    String sbSplit = SpatialKeyboardDecoder.splitSpacebarMiss(dictionary, lower, dc);
+                    String sbSplit = SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dictionary, lower, dc);
                     if (sbSplit != null) {
                         return new Correction(word, sbSplit, CapitalizationRules.matchCase(caseSource, sbSplit));
-                    }
-                    if (lower.length() >= 5) {
-                        List<String> fuzzySplits = SpatialKeyboardDecoder.splitSpacebarMissCandidates(dictionary, lower, dc, null, 1);
-                        if (!fuzzySplits.isEmpty()) {
-                            String fs = fuzzySplits.get(0);
-                            return new Correction(word, fs, CapitalizationRules.matchCase(caseSource, fs));
-                        }
                     }
                     String split = dictionary.splitMissedSpace(lower);
                     if (split != null) {

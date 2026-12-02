@@ -256,4 +256,26 @@ public final class AdaptiveLearningTest {
         assertFalse(c4.isEmpty());
         assertEquals("animations", c4.get(0).word());
     }
+
+    @Test
+    public void terminalSpacebarGrazeAndCompoundSlipFixesWork() {
+        WordDictionary dict = new WordDictionary(List.of(
+                "if", "for", "way", "the", "watching", "recent", "thoughts", "faster", "to", "try", "create", "a"));
+        assertEquals("if", SpatialKeyboardDecoder.decode(dict, "ifn", 3).get(0).word());
+        assertEquals("for", SpatialKeyboardDecoder.decode(dict, "forn", 3).get(0).word());
+        assertEquals("way", SpatialKeyboardDecoder.decode(dict, "wayb", 3).get(0).word());
+        assertEquals("the", SpatialKeyboardDecoder.decode(dict, "theb", 3).get(0).word());
+        assertEquals("watching", SpatialKeyboardDecoder.decode(dict, "wstchingn", 3).get(0).word());
+        assertEquals("recent", SpatialKeyboardDecoder.decode(dict, "rexentn", 3).get(0).word());
+
+        assertEquals("to try", SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dict, "tontryb", null));
+        assertEquals("create a", SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dict, "createbab", null));
+    }
+
+    @Test
+    public void strictSpacebarSplitterRefusesSpeculativeSplitsOnUnknownWords() {
+        WordDictionary dict = new WordDictionary(List.of("grab", "los", "us", "agent", "the", "to", "a"));
+        assertNull(SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dict, "granola", null));
+        assertNull(SpatialKeyboardDecoder.splitSpacebarMissForAutocorrect(dict, "subagent", null));
+    }
 }
